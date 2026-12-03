@@ -713,7 +713,13 @@ def create_app():
 
     @app.get("/insights/changes")
     def changes(target_company: str | None = None, limit: int = 50):
-        return _insights.cross_run_changes(target_company=target_company, limit=max(1, min(limit, 200)))
+        bounded_limit = max(1, min(limit, 200))
+        detected = _insights.cross_run_changes(target_company=target_company, limit=bounded_limit)
+        detected.extend(_insights.cross_run_page_changes(target_company=target_company, limit=bounded_limit))
+        severity_rank = {"critical": 0, "warn": 1, "info": 2}
+        detected.sort(key=lambda item: item.get("after_seen_at") or "", reverse=True)
+        detected.sort(key=lambda item: severity_rank.get(item.get("severity"), 2))
+        return detected[:bounded_limit]
 
     @app.get("/insights/change-reviews", dependencies=[Depends(_require_owner_key)])
     def change_reviews():

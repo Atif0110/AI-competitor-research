@@ -3041,6 +3041,7 @@ body {
 .monitor-change-busy::before { background: #c59a4d; }
 .monitor-change-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .monitor-change-kind { color: #938a7c; font: 8px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.monitor-change-topic { padding: 3px 6px; border: 1px solid #393329; border-radius: 4px; color: #c9ad76; font: 8px var(--mono); text-transform: uppercase; }
 .monitor-change-time { margin-left: auto; color: #756e63; font: 8px var(--mono); }
 .monitor-change h3 { color: #ebe4d9; font: 500 15px/1.3 var(--display); overflow-wrap: anywhere; }
 .monitor-change > p { color: #aaa194; font-size: 11px; line-height: 1.6; }
@@ -3048,6 +3049,12 @@ body {
 .monitor-price-track svg { color: #a38a5c; }
 .monitor-price-track strong { color: #e7c880; font: 11px var(--mono); }
 .monitor-price-track em { padding: 3px 6px; border-radius: 4px; background: rgba(197,154,77,.1); color: #d8b66f; font: 9px var(--mono); font-style: normal; }
+.monitor-diff-excerpts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.monitor-diff-excerpts > div { min-width: 0; padding: 10px 11px; border: 1px solid #302b25; background: #100e0b; }
+.monitor-diff-excerpts small { display: block; margin-bottom: 6px; color: #928879; font: 8px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.monitor-diff-excerpts p { color: #aaa195; font-size: 10px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.monitor-diff-removed { border-left: 2px solid #8d625b !important; }
+.monitor-diff-added { border-left: 2px solid #78966f !important; }
 .monitor-evidence-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 15px; }
 .monitor-evidence-links a { display: inline-flex; align-items: center; gap: 5px; color: #d5ad62; font-size: 9px; overflow-wrap: anywhere; }
 .monitor-evidence-links a:hover { color: #f1d597; text-decoration: underline; text-underline-offset: 3px; }
@@ -3082,6 +3089,7 @@ body {
   .monitor-rail { grid-template-columns: minmax(0,1fr); }
   .monitor-review-head { align-items: flex-start; flex-direction: column; }
   .monitor-change-time { width: 100%; margin-left: 0; }
+  .monitor-diff-excerpts { grid-template-columns: minmax(0,1fr); }
   .monitor-unlock-form { align-items: stretch; flex-direction: column; }
   .monitor-lock { grid-template-columns: minmax(0,1fr); }
 }

@@ -6,6 +6,7 @@ Last reviewed: 2026-12-03
 
 - **2026-12-03** — Initial change: added the repository assessment and prioritized improvement roadmap (documentation only).
 - **2026-12-03** — Implemented the first continuous-monitoring workflow: protected watchlists, cadence controls, manual runs, source-linked change review, persistent reviewed/dismissed states, and Markdown brief export. See the status notes below. The platform still uses one deployment-wide API key and an in-process scheduler.
+- **2026-12-03** — Extended monitor comparisons to matched source pages: substantial captured-text changes now show before/after excerpts, capture times, source links, content hashes, and a heuristic topic label.
 
 ## Current baseline
 
@@ -29,7 +30,7 @@ Sections marked **Implemented** describe shipped behavior. All other items remai
 
 ### P1 — Make every important claim auditable
 
-**Status: Partially implemented.** Cross-run price changes now include the previous and current source URLs, capture times, extraction confidence, and a stable review key. Full claim-level passage verification, independent-source corroboration, and contradiction detection remain proposed.
+**Status: Partially implemented.** Cross-run price changes include previous/current source URLs, capture times, extraction confidence, and a stable review key. Matched-page text changes include source hashes and exact added/removed excerpts. Full claim-level passage verification, independent-source corroboration, and contradiction detection remain proposed.
 
 - Store each report claim as a claim-to-evidence record with an exact supporting passage, source snapshot/hash, source type, publication date when available, and fetch time.
 - Add checks for support strength, independent corroboration, stale evidence, and contradictory sources. Surface weak or conflicting claims clearly instead of hiding uncertainty behind one confidence number.
@@ -49,10 +50,10 @@ The repository already has an evaluation scaffold under [eval/](https://github.c
 
 ### P2 — Make competitor monitoring continuous and actionable
 
-**Status: Monitoring MVP implemented.** The new Competitor Monitors page creates, pauses, resumes, removes, and manually runs scheduled watchlists. It shows cross-run price moves and first observations with both source links, supports persistent review/dismiss decisions, and exports a Markdown change brief. The existing process-local scheduler must be enabled with `SCHEDULER_AUTOSTART=true` for automatic checks.
+**Status: Monitoring MVP implemented.** The new Competitor Monitors page creates, pauses, resumes, removes, and manually runs scheduled watchlists. It shows cross-run price moves, first observations, and substantial text changes on URLs captured in both runs. Page changes include source links, added/removed excerpts, capture times, content hashes, and a keyword-based topic label. Review/dismiss decisions persist, and users can export a Markdown change brief. The existing process-local scheduler must be enabled with `SCHEDULER_AUTOSTART=true` for automatic checks.
 
 - Extend watchlists to specific pages and broader source types; current cross-run detection focuses on structured product observations and prices.
-- Compare page snapshots semantically; group material changes into pricing, product, positioning, hiring, and policy signals.
+- Improve page-change materiality and classification with an evaluated semantic summarizer; current topic labels are keyword-based and changes are matched-URL text diffs.
 - Deduplicate low-value changes and let teams assign or tune alerts. Offer a concise weekly digest alongside immediate high-impact alerts.
 
 The app now combines scheduled runs, event alerts, cross-run changes, and a review queue. The next step is verified page-level change history and alert controls that remain reliable across multiple API instances. Build on the durable execution work in P0.

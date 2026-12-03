@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import hashlib
+import difflib
 import json
 import logging
+import re
 import statistics
 from collections import defaultdict
 from datetime import timedelta
@@ -22,6 +24,7 @@ from typing import Dict, List, Optional
 
 from app.analysis.product_identity import resolve
 from app.config import settings
+from app.discovery import canonical_url
 from app.llm.client import LLMClient
 from app.schemas import (EventAlert, PriceMove, PriceStats, ProductOffer, Region,
                          Review, SentimentSummary, Undercut)
@@ -108,6 +111,91 @@ def _change_id(previous_run: str, latest_run: str, kind: str, key: tuple) -> str
     """Stable review key for a change between the same two evidence snapshots."""
     payload = json.dumps([previous_run, latest_run, kind, *key], separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def _page_diff_lines(markdown: str) -> List[tuple[str, str]]:
+    """Reduce captured Markdown to stable, human-readable comparison blocks."""
+    blocks: List[tuple[str, str]] = []
+    seen = set()
+    for raw in (markdown or "").splitlines():
+        display = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", raw)
+        display = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", display)
+        display = re.sub(r"[`*_~>#|]", " ", display)
+        display = re.sub(r"\s+", " ", display).strip()
+        if len(display) < 18 or re.fullmatch(r"[\d\W_]+", display):
+            continue
+        normalized = display.casefold()
+        normalized = re.sub(r"\b20\d{2}-\d{1,2}-\d{1,2}\b", "[date]", normalized)
+        normalized = re.sub(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b", "[date]", normalized)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        blocks.append((normalized, display))
+    if len(blocks) > 400:
+        blocks = blocks[:200] + blocks[-200:]
+    return blocks
+
+
+def _page_title(markdown: str, url: str) -> str:
+    for line in (markdown or "").splitlines():
+        title = re.sub(r"^\s*#+\s*", "", line).strip()
+        if title and not title.startswith("["):
+            return title[:140]
+    path = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return path.replace("-", " ").replace("_", " ").title() or url
+
+
+def _page_topic(text: str) -> str:
+    lowered = text.casefold()
+    if any(term in lowered for term in ("pricing", "price", "subscription", "monthly", "annual", "per month", "free trial", "$", "€", "£", "₹")):
+        return "pricing"
+    if any(term in lowered for term in ("privacy", "terms of service", "cookie policy", "compliance", "gdpr", "certification")):
+        return "policy"
+    if any(term in lowered for term in ("launch", "new feature", "integration", "release", "product", "api", "available now")):
+        return "product"
+    if any(term in lowered for term in ("positioning", "enterprise", "platform", "workflow", "automate", "customer", "solution")):
+        return "positioning"
+    return "content"
+
+
+def _compare_page_text(before: str, after: str) -> Optional[dict]:
+    old_blocks = _page_diff_lines(before)
+    new_blocks = _page_diff_lines(after)
+    if not old_blocks or not new_blocks:
+        return None
+
+    matcher = difflib.SequenceMatcher(
+        None,
+        [block[0] for block in old_blocks],
+        [block[0] for block in new_blocks],
+        autojunk=False,
+    )
+    removed: List[str] = []
+    added: List[str] = []
+    for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        if tag in {"delete", "replace"}:
+            removed.extend(block[1] for block in old_blocks[old_start:old_end])
+        if tag in {"insert", "replace"}:
+            added.extend(block[1] for block in new_blocks[new_start:new_end])
+
+    changed_chars = sum(map(len, removed)) + sum(map(len, added))
+    total_chars = sum(len(block[1]) for block in old_blocks + new_blocks)
+    changed_ratio = changed_chars / max(1, total_chars)
+    if changed_chars < 120 or (changed_ratio < 0.015 and changed_chars < 350):
+        return None
+
+    def excerpt(lines: List[str]) -> str:
+        value = "\n".join(lines[:3])
+        return value[:480] + ("…" if len(value) > 480 else "")
+
+    combined = " ".join(removed + added)
+    return {
+        "topic": _page_topic(combined),
+        "changed_ratio": round(changed_ratio, 4),
+        "changed_blocks": len(removed) + len(added),
+        "removed_excerpt": excerpt(removed),
+        "added_excerpt": excerpt(added),
+    }
 
 
 # Analysis must never be silently truncated: this is the ceiling the store is
@@ -547,6 +635,86 @@ class InsightsEngine:
                 "previous_run": previous["run_id"], "latest_run": latest["run_id"],
             })
         changes.sort(key=lambda x: (x.get("severity") != "critical", x.get("severity") != "warn", -abs(float(x.get("change_pct", 0)))))
+        return changes[:limit]
+
+    def cross_run_page_changes(self, target_company: Optional[str] = None,
+                               limit: int = 50) -> List[dict]:
+        """Compare captured text for the same URLs across the latest two runs.
+
+        Only matched URLs are considered. A page missing from a run is not
+        called deleted because crawler discovery and scrape coverage can vary.
+        """
+        runs = self.store.recent_runs(limit=100)
+        if target_company:
+            runs = [r for r in runs if str(r.get("target_company", "")).casefold() == target_company.casefold()]
+        if len(runs) < 2:
+            return []
+        latest, previous = runs[0], runs[1]
+
+        def evidence_index(run_id: str) -> dict:
+            indexed = {}
+            for row in self.store.evidence_for_run(run_id, limit=200):
+                url = row.get("source_url") or ""
+                if not url:
+                    continue
+                key = canonical_url(url)
+                indexed.setdefault(key, row)
+            return indexed
+
+        before_rows = evidence_index(previous["run_id"])
+        after_rows = evidence_index(latest["run_id"])
+        common_urls = set(before_rows) & set(after_rows)
+        if not common_urls:
+            return []
+
+        entity_by_url = {}
+        for run_id in (previous["run_id"], latest["run_id"]):
+            for offer in self._offers(run_id):
+                entity = offer.competitor or offer.seller
+                if entity:
+                    entity_by_url[canonical_url(offer.canonical_url or offer.url)] = entity
+
+        changes = []
+        for normalized_url in sorted(common_urls):
+            before_row = before_rows[normalized_url]
+            after_row = after_rows[normalized_url]
+            before_hash = before_row.get("content_hash") or ""
+            after_hash = after_row.get("content_hash") or ""
+            if before_hash and before_hash == after_hash:
+                continue
+
+            before_url = before_row.get("source_url") or normalized_url
+            after_url = after_row.get("source_url") or normalized_url
+            before_text = self.store.get_evidence(before_url, run_id=previous["run_id"]) or ""
+            after_text = self.store.get_evidence(after_url, run_id=latest["run_id"]) or ""
+            diff = _compare_page_text(before_text, after_text)
+            if not diff:
+                continue
+
+            title = _page_title(after_text, after_url)
+            topic = diff["topic"]
+            ratio = diff["changed_ratio"]
+            severity = "critical" if ratio >= 0.30 else "warn" if ratio >= 0.12 else "info"
+            changes.append({
+                "change_id": _change_id(
+                    previous["run_id"], latest["run_id"], "page_change",
+                    (normalized_url, before_hash, after_hash),
+                ),
+                "kind": "page_change", "topic": topic, "severity": severity,
+                "competitor": entity_by_url.get(normalized_url),
+                "product_name": title, "page_title": title,
+                "message": f"{topic.title()} page text changed: {diff['changed_blocks']} text blocks differ ({round(ratio * 100)}% of captured text). Review the excerpts before treating this as a confirmed market event.",
+                "changed_ratio": ratio, "changed_blocks": diff["changed_blocks"],
+                "removed_excerpt": diff["removed_excerpt"], "added_excerpt": diff["added_excerpt"],
+                "before_source_url": before_url, "after_source_url": after_url,
+                "before_seen_at": before_row.get("scraped_at"), "after_seen_at": after_row.get("scraped_at"),
+                "before_hash": before_hash, "after_hash": after_hash,
+                "previous_run": previous["run_id"], "latest_run": latest["run_id"],
+            })
+
+        severity_rank = {"critical": 0, "warn": 1, "info": 2}
+        changes.sort(key=lambda item: item.get("after_seen_at") or "", reverse=True)
+        changes.sort(key=lambda item: severity_rank.get(item.get("severity"), 2))
         return changes[:limit]
 
     # ================= RAG Q&A (honest retrieval, #12) =================

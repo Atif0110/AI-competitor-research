@@ -839,11 +839,14 @@ function Monitors({ health, onStart, onOpenRun }) {
       lines.push('');
       lines.push(change.message);
       lines.push(`- Region: ${change.region || 'Not specified'} · Severity: ${change.severity || 'info'} · Review: ${reviews[change.change_id]?.status || 'new'}`);
+      if (change.topic) lines.push(`- Page-change category: ${change.topic}`);
       if (change.from_price != null || change.to_price != null) {
         lines.push(`- Observed price: ${change.from_price == null ? '—' : money(change.from_price, change.from_currency || change.currency)} → ${change.to_price == null ? '—' : money(change.to_price, change.to_currency || change.currency)}`);
       }
       if (change.after_seen_at) lines.push(`- Captured: ${formatTime(change.after_seen_at)}`);
       if (change.confidence != null) lines.push(`- Extraction confidence: ${Math.round(change.confidence * 100)}%`);
+      if (change.removed_excerpt) lines.push('', '### Previous wording', ...change.removed_excerpt.split('\n').map((line) => `> ${line}`));
+      if (change.added_excerpt) lines.push('', '### Current wording', ...change.added_excerpt.split('\n').map((line) => `> ${line}`));
       if (change.after_source_url) lines.push(`- Current evidence: [source](${change.after_source_url})`);
       if (change.before_source_url) lines.push(`- Previous evidence: [source](${change.before_source_url})`);
       lines.push(`- Runs: ${change.previous_run || '—'} → ${change.latest_run || '—'}`);
@@ -892,7 +895,7 @@ function Monitors({ health, onStart, onOpenRun }) {
     <Masthead
       eyebrow="Always-on competitor intelligence"
       title="Watch the moves. Keep the evidence."
-      lede="Schedule recurring price and product research, review changes against both source pages, and export a concise brief when it is time to act."
+      lede="Schedule recurring research, compare captured page text across runs, review exact source excerpts, and export a concise brief when it is time to act."
       actions={<div className="monitor-head-actions"><button className="btn-ghost" onClick={() => setRefresh((value) => value + 1)} disabled={loading}><Icon name="refresh" size={14} /> Refresh</button><button className="btn-primary" onClick={downloadBrief} disabled={!changes.length}>Export brief</button></div>}
     />
 
@@ -953,10 +956,14 @@ function Monitors({ health, onStart, onOpenRun }) {
               const tone = change.severity === 'critical' ? 'bad' : change.severity === 'warn' ? 'busy' : 'neutral';
               const nextStatus = review === 'reviewed' ? 'new' : 'reviewed';
               return <article className={`monitor-change monitor-change-${tone}`} key={change.change_id}>
-                <div className="monitor-change-top"><Badge tone={tone}>{pretty(change.severity || 'info')}</Badge><span className="monitor-change-kind">{pretty(change.kind)}</span><span className="monitor-change-time">{formatTime(change.after_seen_at)}</span></div>
-                <h3>{change.competitor || change.watch_name}: {change.product_name}</h3>
+                <div className="monitor-change-top"><Badge tone={tone}>{pretty(change.severity || 'info')}</Badge><span className="monitor-change-kind">{pretty(change.kind)}</span>{change.topic && <span className="monitor-change-topic">{pretty(change.topic)}</span>}<span className="monitor-change-time">{formatTime(change.after_seen_at)}</span></div>
+                <h3>{change.competitor || change.watch_name}: {change.page_title || change.product_name}</h3>
                 <p>{change.message}</p>
                 {(change.from_price != null || change.to_price != null) && <div className="monitor-price-track"><span>{change.from_price == null ? 'First observed' : money(change.from_price, change.from_currency || change.currency)}</span><Icon name="arrow" size={15} /><strong>{change.to_price == null ? '—' : money(change.to_price, change.to_currency || change.currency)}</strong>{change.change_pct != null && <em>{change.change_pct > 0 ? '+' : ''}{change.change_pct}%</em>}</div>}
+                {(change.removed_excerpt || change.added_excerpt) && <div className="monitor-diff-excerpts">
+                  {change.removed_excerpt && <div className="monitor-diff-removed"><small>Previous wording</small><p>{change.removed_excerpt}</p></div>}
+                  {change.added_excerpt && <div className="monitor-diff-added"><small>Current wording</small><p>{change.added_excerpt}</p></div>}
+                </div>}
                 <div className="monitor-evidence-links">
                   {change.after_source_url && <a href={change.after_source_url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Current source</a>}
                   {change.before_source_url && <a href={change.before_source_url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Previous source</a>}
