@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import statistics
@@ -101,6 +102,12 @@ def _gid(o: ProductOffer) -> str:
 
 def _gname(o: ProductOffer) -> str:
     return o.canonical_product_name or o.product_name
+
+
+def _change_id(previous_run: str, latest_run: str, kind: str, key: tuple) -> str:
+    """Stable review key for a change between the same two evidence snapshots."""
+    payload = json.dumps([previous_run, latest_run, kind, *key], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
 # Analysis must never be silently truncated: this is the ceiling the store is
@@ -503,7 +510,18 @@ class InsightsEngine:
         for k in sorted(set(old) | set(new)):
             before, after = best(old.get(k, [])), best(new.get(k, []))
             if not before and after:
-                changes.append({"kind": "new_observation", "severity": "info", "product_name": _gname(after), "region": after.region.value, "competitor": after.competitor or after.seller, "message": f"{after.competitor or after.seller or 'Competitor'} newly observed {_gname(after)} in {after.region.value}.", "previous_run": previous["run_id"], "latest_run": latest["run_id"]})
+                changes.append({
+                    "change_id": _change_id(previous["run_id"], latest["run_id"], "new_observation", k),
+                    "kind": "new_observation", "severity": "info", "product_name": _gname(after),
+                    "region": after.region.value, "competitor": after.competitor or after.seller,
+                    "message": f"{after.competitor or after.seller or 'Competitor'} newly observed {_gname(after)} in {after.region.value}.",
+                    "from_price": None, "to_price": after.price, "currency": after.currency.value,
+                    "from_currency": None, "to_currency": after.currency.value,
+                    "before_source_url": None, "after_source_url": after.url,
+                    "before_seen_at": None, "after_seen_at": after.scraped_at.isoformat(),
+                    "confidence": after.extraction_confidence,
+                    "previous_run": previous["run_id"], "latest_run": latest["run_id"],
+                })
                 continue
             if not before or not after:
                 continue
@@ -516,10 +534,15 @@ class InsightsEngine:
             kind = "price_drop" if change_pct < 0 else "price_increase"
             severity = "critical" if abs(change_pct) >= 20 else "warn" if abs(change_pct) >= 10 else "info"
             changes.append({
+                "change_id": _change_id(previous["run_id"], latest["run_id"], kind, k),
                 "kind": kind, "severity": severity, "product_name": _gname(after),
                 "region": after.region.value, "competitor": after.competitor or after.seller,
                 "from_price": before.price, "to_price": after.price,
-                "currency": after.currency.value, "change_pct": change_pct,
+                "currency": after.currency.value, "from_currency": before.currency.value,
+                "to_currency": after.currency.value, "change_pct": change_pct,
+                "before_source_url": before.url, "after_source_url": after.url,
+                "before_seen_at": before.scraped_at.isoformat(), "after_seen_at": after.scraped_at.isoformat(),
+                "confidence": after.extraction_confidence,
                 "message": f"{after.competitor or after.seller or 'Competitor'} {('reduced' if change_pct < 0 else 'increased')} {_gname(after)} by {abs(change_pct):.1f}% in {after.region.value}.",
                 "previous_run": previous["run_id"], "latest_run": latest["run_id"],
             })

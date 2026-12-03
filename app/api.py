@@ -104,6 +104,23 @@ class ScheduleRequest(BaseModel):
     competitors: list[Competitor] = Field(default_factory=list)
     interval_hours: int = Field(default=24, ge=1, le=720)
 
+    @field_validator("website")
+    @classmethod
+    def validate_public_website(cls, value):
+        candidate = str(value)
+        if not is_public_http_url(candidate):
+            raise ValueError("website must be a public HTTP(S) URL without credentials or a custom port")
+        return candidate
+
+
+class ScheduleEnabledRequest(BaseModel):
+    enabled: bool
+
+
+class ChangeReviewRequest(BaseModel):
+    status: str = Field(pattern=r"^(new|reviewed|dismissed)$")
+    note: Optional[str] = Field(default=None, max_length=2000)
+
 
 class JobCreateRequest(CompetitorTarget):
     pass
@@ -117,6 +134,14 @@ def _require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
     elif settings.api_key_required and not settings.demo_mode:
         # Production deployments should fail closed if configured incorrectly.
         raise HTTPException(status_code=503, detail="API authentication is not configured")
+
+
+def _require_owner_key(x_api_key: Optional[str] = Header(default=None)) -> None:
+    """Always protect deployment-wide schedules and review decisions."""
+    if not settings.api_key:
+        raise HTTPException(status_code=503, detail="monitor management requires API_KEY to be configured")
+    if not x_api_key or not secrets.compare_digest(x_api_key, settings.api_key):
+        raise HTTPException(status_code=401, detail="invalid or missing workspace owner key")
 
 
 def _require_public_research_or_api_key(
@@ -446,6 +471,11 @@ def create_app():
             },
         }
 
+    @app.get("/auth/status", dependencies=[Depends(_require_owner_key)])
+    def auth_status():
+        """Confirm that this browser can manage deployment-wide monitors."""
+        return {"authorized": True}
+
     @app.post("/research", response_model=PipelineResult, dependencies=[Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
     def research(target: CompetitorTarget):
         _validate_public_target(target)
@@ -685,6 +715,16 @@ def create_app():
     def changes(target_company: str | None = None, limit: int = 50):
         return _insights.cross_run_changes(target_company=target_company, limit=max(1, min(limit, 200)))
 
+    @app.get("/insights/change-reviews", dependencies=[Depends(_require_owner_key)])
+    def change_reviews():
+        return _store.list_change_reviews()
+
+    @app.patch("/insights/change-reviews/{change_id}", dependencies=[Depends(_require_owner_key)])
+    def update_change_review(change_id: str, body: ChangeReviewRequest):
+        if len(change_id) != 24 or any(char not in "0123456789abcdef" for char in change_id):
+            raise HTTPException(status_code=422, detail="invalid change_id")
+        return _store.save_change_review(change_id, body.status, body.note)
+
     @app.post("/insights/reviews/query", dependencies=[Depends(_require_api_key)])
     def reviews_query(body: ReviewQueryRequest):
         return _insights.answer_question(body.question, region=body.region, n=body.n, run_id=body.run_id)
@@ -752,7 +792,7 @@ def create_app():
         pool = ProxyPool(settings.proxy_urls, settings.proxy_regions)
         return {"generic": len(settings.proxy_urls), "regions": {k: len(v) for k, v in settings.proxy_regions.items()}, "verify_exit_ip": settings.proxy_verify}
 
-    @app.post("/schedules", dependencies=[Depends(_require_api_key)])
+    @app.post("/schedules", dependencies=[Depends(_require_owner_key)])
     def create_schedule(body: ScheduleRequest):
         sid = _store.add_schedule(
             name=body.name or body.company, company=body.company, website=str(body.website),
@@ -761,11 +801,17 @@ def create_app():
         )
         return {"id": sid}
 
-    @app.get("/schedules")
+    @app.get("/schedules", dependencies=[Depends(_require_owner_key)])
     def list_schedules():
         return _store.list_schedules()
 
-    @app.delete("/schedules/{sid}", dependencies=[Depends(_require_api_key)])
+    @app.patch("/schedules/{sid}", dependencies=[Depends(_require_owner_key)])
+    def update_schedule(sid: int, body: ScheduleEnabledRequest):
+        if not _store.set_schedule_enabled(sid, body.enabled):
+            raise HTTPException(status_code=404, detail="schedule not found")
+        return _store.get_schedule(sid)
+
+    @app.delete("/schedules/{sid}", dependencies=[Depends(_require_owner_key)])
     def delete_schedule(sid: int):
         if not _store.delete_schedule(sid):
             raise HTTPException(status_code=404, detail="schedule not found")

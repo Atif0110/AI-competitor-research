@@ -10,6 +10,24 @@ const READ_TIMEOUT_MS = 20000;
 const WRITE_TIMEOUT_MS = 120000;
 const DEEP_TIMEOUT_MS = 720000;
 
+function storedOwnerKey() {
+  try {
+    return sessionStorage.getItem('scope-owner-key') || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeOwnerKey(value) {
+  try {
+    if (value) sessionStorage.setItem('scope-owner-key', value);
+    else sessionStorage.removeItem('scope-owner-key');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function requestTimeoutMs(path, method) {
   if (method !== 'GET' && String(path).startsWith('/research/deep')) return DEEP_TIMEOUT_MS;
   if (method !== 'GET') return WRITE_TIMEOUT_MS;
@@ -23,6 +41,7 @@ async function api(path, options = {}) {
   const { timeoutMs: timeoutOverride, headers: extraHeaders, ...fetchOptions } = options;
   const headers = {
     ...(fetchOptions.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(storedOwnerKey() ? { 'X-API-Key': storedOwnerKey() } : {}),
     ...(extraHeaders || {}),
   };
 
@@ -73,7 +92,7 @@ async function api(path, options = {}) {
       data = text;
     }
 
-    if (response.status === 401) throw new Error('This workspace is not accepting public research requests yet. The service owner needs to enable public workspace access in the backend deployment.');
+    if (response.status === 401) throw new Error('The API rejected this request. Check the workspace owner key or the service access settings.');
     if (response.status === 503) {
       throw new Error(
         data?.detail ||
@@ -310,7 +329,7 @@ function App() {
   const configuredModels = Object.entries(health?.llm_models || {}).filter(([, model]) => model);
   const providerMissing = online && health?.mode === 'live' && !configuredModels.length;
   const navGroups = [
-    { label: 'Workspace', items: [['dashboard', 'Overview', 'grid'], ['history', 'Research history', 'layers']] },
+    { label: 'Workspace', items: [['dashboard', 'Overview', 'grid'], ['monitors', 'Competitor monitors', 'pulse'], ['history', 'Research history', 'layers']] },
     { label: 'Build the research', items: [['deep', 'Web research', 'compass'], ['run', 'Compare companies', 'target']] },
     { label: 'Review findings', items: [['evidence', 'Evidence library', 'doc'], ['signals', 'Market signals', 'pulse'], ['chat', 'Research chat', 'chat'], ['reports', 'Reports', 'doc']] },
   ];
@@ -400,6 +419,7 @@ function App() {
           )}
 
           {page === 'dashboard' && <Dashboard runId={runId} onNavigate={setPage} onOpenRun={openSavedRun} health={health} />}
+          {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} />}
           {page === 'history' && <ResearchHistory onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
           {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => setPage('evidence')} onAsk={askAboutRun} notify={setToast} />}
           {page === 'deep' && (
@@ -571,6 +591,385 @@ function Dashboard({ runId, onNavigate, onOpenRun, health }) {
       </section>
     </>
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* continuous competitor monitoring                                    */
+/* ------------------------------------------------------------------ */
+function Monitors({ health, onStart, onOpenRun }) {
+  const [authorized, setAuthorized] = useState(null);
+  const [keyDraft, setKeyDraft] = useState(() => storedOwnerKey());
+  const [authMessage, setAuthMessage] = useState('');
+  const [schedules, setSchedules] = useState([]);
+  const [changes, setChanges] = useState([]);
+  const [reviews, setReviews] = useState({});
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [filter, setFilter] = useState('needs-review');
+  const [busy, setBusy] = useState('');
+  const [company, setCompany] = useState('');
+  const [watchName, setWatchName] = useState('');
+  const [website, setWebsite] = useState('');
+  const [products, setProducts] = useState('');
+  const [competitors, setCompetitors] = useState('');
+  const [competitorUrls, setCompetitorUrls] = useState('');
+  const [regions, setRegions] = useState(['US']);
+  const [intervalHours, setIntervalHours] = useState(24);
+
+  useEffect(() => {
+    let live = true;
+    const existing = storedOwnerKey();
+    setKeyDraft(existing);
+    api('/auth/status')
+      .then(() => { if (live) { setAuthorized(true); setAuthMessage(''); } })
+      .catch((error) => {
+        if (!live) return;
+        setAuthorized(false);
+        if (/rejected|owner key/i.test(error.message)) {
+          if (existing) writeOwnerKey('');
+          setKeyDraft(existing);
+          setAuthMessage('');
+        } else setAuthMessage(error.message);
+      });
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    if (authorized !== true) return undefined;
+    let live = true;
+    const load = async () => {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [scheduleRows, reviewRows] = await Promise.all([
+          api('/schedules'),
+          api('/insights/change-reviews'),
+        ]);
+        if (!Array.isArray(scheduleRows) || !Array.isArray(reviewRows)) throw new Error('The API returned an unexpected monitoring response.');
+        const changeLists = await Promise.all(scheduleRows.map((schedule) => {
+          const query = new URLSearchParams({ target_company: schedule.company, limit: '40' });
+          return api(`/insights/changes?${query.toString()}`).catch(() => []);
+        }));
+        if (!live) return;
+        setSchedules(scheduleRows);
+        setReviews(Object.fromEntries(reviewRows.map((row) => [row.change_id, row])));
+        const unique = new Map();
+        changeLists.forEach((list, index) => {
+          if (!Array.isArray(list)) return;
+          list.forEach((change) => {
+            if (change.change_id && !unique.has(change.change_id)) {
+              unique.set(change.change_id, { ...change, watch_name: scheduleRows[index].name || scheduleRows[index].company });
+            }
+          });
+        });
+        setChanges([...unique.values()].sort((a, b) => Date.parse(b.after_seen_at || '') - Date.parse(a.after_seen_at || '')));
+      } catch (error) {
+        if (!live) return;
+        if (/API rejected/i.test(error.message)) {
+          const existing = storedOwnerKey();
+          writeOwnerKey('');
+          setKeyDraft(existing);
+          setAuthorized(false);
+          setAuthMessage('The workspace owner key was rejected. Enter the current key to continue.');
+        } else setLoadError(error.message || 'Could not load competitor monitors.');
+      } finally {
+        if (live) setLoading(false);
+      }
+    };
+    load();
+    const timer = setInterval(load, 60000);
+    return () => { live = false; clearInterval(timer); };
+  }, [authorized, refresh]);
+
+  const unlock = async (event) => {
+    event.preventDefault();
+    setAuthMessage('');
+    if (!writeOwnerKey(keyDraft.trim())) {
+      setAuthMessage('This browser could not keep the owner key for the current tab.');
+      return;
+    }
+    try {
+      await api('/auth/status');
+      setAuthorized(true);
+      setKeyDraft('');
+    } catch (error) {
+      writeOwnerKey('');
+      setAuthorized(false);
+      setAuthMessage(error.message || 'The owner key was rejected.');
+    }
+  };
+
+  const forgetKey = () => {
+    writeOwnerKey('');
+    setAuthorized(false);
+    setKeyDraft('');
+    setSchedules([]);
+    setChanges([]);
+    setReviews({});
+  };
+
+  const toggleRegion = (region) => setRegions((current) => (
+    current.includes(region) ? current.filter((item) => item !== region) : [...current, region]
+  ));
+
+  const createMonitor = async (event) => {
+    event.preventDefault();
+    setActionError('');
+    const competitorNames = competitors.split(',').map((item) => item.trim()).filter(Boolean);
+    const competitorSites = competitorUrls.split(',').map((item) => item.trim()).filter(Boolean);
+    if (competitorNames.length !== competitorSites.length) {
+      setActionError('Add one website for each competitor, in the same order as the names.');
+      return;
+    }
+    if (!regions.length) {
+      setActionError('Choose at least one region.');
+      return;
+    }
+    if (competitorNames.length > 8) {
+      setActionError('A watchlist can include up to eight competitors.');
+      return;
+    }
+    setBusy('create');
+    try {
+      await api('/schedules', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: watchName.trim() || company.trim(),
+          company: company.trim(),
+          website: website.trim(),
+          regions,
+          focus_products: products.split(',').map((item) => item.trim()).filter(Boolean).slice(0, 10),
+          competitors: competitorNames.map((name, index) => ({ name, website: competitorSites[index] })),
+          interval_hours: Number(intervalHours),
+        }),
+      });
+      setCompany(''); setWatchName(''); setWebsite(''); setProducts(''); setCompetitors('');
+      setCompetitorUrls(''); setRegions(['US']); setIntervalHours(24);
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setActionError(error.message || 'Could not save this watchlist.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const updateSchedule = async (schedule, patch) => {
+    setBusy(`schedule-${schedule.id}`);
+    setActionError('');
+    try {
+      if (patch.remove) {
+        if (!window.confirm(`Remove the ${schedule.name || schedule.company} watchlist?`)) return;
+        await api(`/schedules/${schedule.id}`, { method: 'DELETE' });
+      } else {
+        await api(`/schedules/${schedule.id}`, {
+          method: 'PATCH', body: JSON.stringify({ enabled: patch.enabled }),
+        });
+      }
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setActionError(error.message || 'Could not update this watchlist.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runNow = async (schedule) => {
+    setBusy(`run-${schedule.id}`);
+    try {
+      await onStart({
+        company: schedule.company,
+        website: schedule.website,
+        regions: schedule.regions,
+        focus_products: schedule.focus_products,
+        competitors: schedule.competitors,
+      });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const setReview = async (change, status) => {
+    setBusy(`change-${change.change_id}`);
+    setActionError('');
+    try {
+      const saved = await api(`/insights/change-reviews/${change.change_id}`, {
+        method: 'PATCH', body: JSON.stringify({ status }),
+      });
+      setReviews((current) => ({ ...current, [change.change_id]: saved }));
+    } catch (error) {
+      setActionError(error.message || 'Could not save this review.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const activeCount = schedules.filter((schedule) => Boolean(schedule.enabled)).length;
+  const openCount = changes.filter((change) => !['reviewed', 'dismissed'].includes(reviews[change.change_id]?.status)).length;
+  const filteredChanges = changes.filter((change) => {
+    const status = reviews[change.change_id]?.status || 'new';
+    if (filter === 'needs-review') return status === 'new';
+    return filter === 'all' || status === filter;
+  });
+  const formatTime = (value) => {
+    if (!value) return 'Not checked yet';
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? 'Time unavailable' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  };
+  const nextCheck = (schedule) => {
+    if (!schedule.enabled) return 'Paused';
+    if (!health) return 'Checking scheduler';
+    if (!health?.scheduler) return 'Automatic checks are off';
+    if (!schedule.last_run_at) return 'First check is due';
+    const next = new Date(Date.parse(schedule.last_run_at) + Number(schedule.interval_hours || 24) * 3600000);
+    return `Next check ${formatTime(next.toISOString())}`;
+  };
+  const downloadBrief = () => {
+    const briefChanges = changes.filter((change) => reviews[change.change_id]?.status !== 'dismissed');
+    const lines = [
+      '# Competitor change brief',
+      '',
+      `Prepared ${new Date().toLocaleString()}`,
+      '',
+      briefChanges.length ? '' : 'No supported changes were found in the latest comparable runs.',
+    ];
+    briefChanges.forEach((change) => {
+      lines.push(`## ${change.competitor || change.watch_name}: ${change.product_name}`);
+      lines.push('');
+      lines.push(change.message);
+      lines.push(`- Region: ${change.region || 'Not specified'} · Severity: ${change.severity || 'info'} · Review: ${reviews[change.change_id]?.status || 'new'}`);
+      if (change.from_price != null || change.to_price != null) {
+        lines.push(`- Observed price: ${change.from_price == null ? '—' : money(change.from_price, change.from_currency || change.currency)} → ${change.to_price == null ? '—' : money(change.to_price, change.to_currency || change.currency)}`);
+      }
+      if (change.after_seen_at) lines.push(`- Captured: ${formatTime(change.after_seen_at)}`);
+      if (change.confidence != null) lines.push(`- Extraction confidence: ${Math.round(change.confidence * 100)}%`);
+      if (change.after_source_url) lines.push(`- Current evidence: [source](${change.after_source_url})`);
+      if (change.before_source_url) lines.push(`- Previous evidence: [source](${change.before_source_url})`);
+      lines.push(`- Runs: ${change.previous_run || '—'} → ${change.latest_run || '—'}`);
+      lines.push('');
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = `competitor-change-brief-${new Date().toISOString().slice(0, 10)}.md`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  };
+
+  if (authorized !== true) {
+    return <>
+      <Masthead eyebrow="Competitor monitoring" title="Set up your watch desk." lede="Recurring research and review history are protected by the deployment owner key." />
+      <section className="monitor-lock panel">
+        <div className="monitor-lock-mark"><Icon name="key" size={19} /></div>
+        <div>
+          <span className="eyebrow">OWNER ACCESS</span>
+          <h2>Unlock monitor controls</h2>
+          <p>This deployment currently uses one owner key for monitor management. It is held in this browser tab only. Individual team accounts and workspace roles are not configured yet.</p>
+          <form className="monitor-unlock-form" onSubmit={unlock}>
+            <label className="field">
+              <span>Workspace owner key</span>
+              <input type="password" autoComplete="current-password" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} placeholder="Paste the API_KEY from the backend settings" />
+            </label>
+            <button className="btn-primary" type="submit" disabled={authorized === null}>Unlock monitors</button>
+          </form>
+          {authMessage && <p className="monitor-error" role="alert">{authMessage}</p>}
+          {authorized === null && <p className="muted" role="status">Checking access…</p>}
+        </div>
+      </section>
+    </>;
+  }
+
+  const filters = [
+    ['needs-review', 'Needs review', openCount],
+    ['reviewed', 'Reviewed', changes.filter((change) => reviews[change.change_id]?.status === 'reviewed').length],
+    ['dismissed', 'Dismissed', changes.filter((change) => reviews[change.change_id]?.status === 'dismissed').length],
+    ['all', 'All changes', changes.length],
+  ];
+
+  return <>
+    <Masthead
+      eyebrow="Always-on competitor intelligence"
+      title="Watch the moves. Keep the evidence."
+      lede="Schedule recurring price and product research, review changes against both source pages, and export a concise brief when it is time to act."
+      actions={<div className="monitor-head-actions"><button className="btn-ghost" onClick={() => setRefresh((value) => value + 1)} disabled={loading}><Icon name="refresh" size={14} /> Refresh</button><button className="btn-primary" onClick={downloadBrief} disabled={!changes.length}>Export brief</button></div>}
+    />
+
+    <section className="monitor-summary" aria-label="Monitoring summary">
+      <div><span>ACTIVE WATCHLISTS</span><strong>{num(activeCount)}</strong></div>
+      <div><span>CHANGES TO REVIEW</span><strong>{num(openCount)}</strong></div>
+      <div><span>AUTOMATION</span><strong className={health?.scheduler ? 'monitor-live' : health ? 'monitor-paused' : ''}>{health ? health.scheduler ? 'On' : 'Off' : 'Checking'}</strong></div>
+    </section>
+
+    {health?.status === 'ok' && !health.scheduler && <div className="monitor-notice" role="status"><Icon name="alert" size={16} /><p><strong>Automatic checks are disabled.</strong> Turn on <code>SCHEDULER_AUTOSTART</code> in the backend environment and restart the API. You can still run any watchlist manually.</p></div>}
+    {loadError && <LoadError title="Monitoring data could not be loaded" message={loadError} onRetry={() => setRefresh((value) => value + 1)} />}
+    {actionError && <div className="monitor-error" role="alert">{actionError}</div>}
+
+    <div className="monitor-layout">
+      <div className="monitor-rail">
+        <section className="monitor-setup">
+          <div className="monitor-section-head"><div><span className="eyebrow">BUILD A WATCHLIST</span><h2>Choose what to track.</h2></div></div>
+          <form className="form monitor-form" onSubmit={createMonitor}>
+            <label className="field"><span>Watchlist name <small>optional</small></span><input value={watchName} onChange={(event) => setWatchName(event.target.value)} placeholder="North America audio" /></label>
+            <label className="field"><span>Your company</span><input required value={company} onChange={(event) => setCompany(event.target.value)} placeholder="Acme Audio" /></label>
+            <label className="field"><span>Company website</span><input required type="url" value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="https://acme.example" /></label>
+            <label className="field"><span>Products or category <small>comma separated</small></span><input value={products} onChange={(event) => setProducts(event.target.value)} placeholder="Wireless headphones, speaker" /></label>
+            <label className="field"><span>Competitors <small>comma separated</small></span><input value={competitors} onChange={(event) => setCompetitors(event.target.value)} placeholder="Rival Audio, North Sound" /></label>
+            <label className="field"><span>Competitor websites <small>same order as names</small></span><input value={competitorUrls} onChange={(event) => setCompetitorUrls(event.target.value)} placeholder="https://rival.example, https://north.example" /></label>
+            <fieldset className="monitor-regions"><legend>Research regions</legend><div>{REGIONS.map((region) => <label key={region}><input type="checkbox" checked={regions.includes(region)} onChange={() => toggleRegion(region)} /><span>{region}</span></label>)}</div></fieldset>
+            <label className="field"><span>Check cadence</span><select value={intervalHours} onChange={(event) => setIntervalHours(event.target.value)}><option value={24}>Every day</option><option value={72}>Every 3 days</option><option value={168}>Every week</option><option value={336}>Every 2 weeks</option><option value={720}>Every 30 days</option></select></label>
+            <button className="btn-primary monitor-save" type="submit" disabled={busy === 'create'}>{busy === 'create' ? 'Saving watchlist…' : 'Save watchlist'}</button>
+          </form>
+        </section>
+
+        <section className="monitor-watchlists">
+          <div className="monitor-section-head"><div><span className="eyebrow">SAVED WATCHLISTS</span><h2>Your market perimeter</h2></div><span className="monitor-count">{schedules.length}</span></div>
+          {loading && !schedules.length ? <p className="muted" role="status">Loading watchlists…</p> : schedules.length ? schedules.map((schedule) => (
+            <article className="monitor-watch-card" key={schedule.id}>
+              <div className="monitor-watch-heading"><div><small>{(schedule.regions || []).join(' · ') || 'No region'}</small><h3>{schedule.name || schedule.company}</h3></div><Badge tone={schedule.enabled ? 'good' : 'neutral'}>{schedule.enabled ? 'Active' : 'Paused'}</Badge></div>
+              <p>{schedule.company} · {(schedule.competitors || []).length} competitors · every {schedule.interval_hours}h</p>
+              <small className="monitor-next-check">{schedule.last_run_at ? `Last scheduled check ${formatTime(schedule.last_run_at)} · ` : ''}{nextCheck(schedule)}</small>
+              <div className="monitor-watch-actions">
+                <button className="btn-ghost" onClick={() => runNow(schedule)} disabled={busy === `run-${schedule.id}`}>{busy === `run-${schedule.id}` ? 'Starting…' : 'Run now'}</button>
+                <button className="btn-ghost" onClick={() => updateSchedule(schedule, { enabled: !schedule.enabled })} disabled={busy === `schedule-${schedule.id}`}>{schedule.enabled ? 'Pause' : 'Resume'}</button>
+                <button className="monitor-remove" onClick={() => updateSchedule(schedule, { remove: true })} disabled={busy === `schedule-${schedule.id}`}>Remove</button>
+              </div>
+            </article>
+          )) : <Empty title="No watchlists yet" text="Set a company, regions, and cadence above. The first scheduled run becomes your baseline." />}
+          <button className="monitor-forget" onClick={forgetKey}>Lock this tab</button>
+        </section>
+      </div>
+
+      <section className="monitor-review">
+        <div className="monitor-section-head monitor-review-head"><div><span className="eyebrow">EVIDENCE REVIEW</span><h2>What moved between runs.</h2><p>Each change links back to the current and previous source pages.</p></div><button className="btn-ghost" onClick={() => onOpenRun?.({ run_id: changes[0]?.latest_run, kind: 'competitive' })} disabled={!changes.length}>Open latest run <Icon name="arrow" size={13} /></button></div>
+        <div className="monitor-filter" role="tablist" aria-label="Filter changes">
+          {filters.map(([id, label, count]) => <button key={id} type="button" role="tab" aria-selected={filter === id} className={filter === id ? 'is-active' : ''} onClick={() => setFilter(id)}>{label}<span>{count}</span></button>)}
+        </div>
+        {loading && !changes.length ? <p className="muted monitor-loading" role="status">Comparing saved runs…</p> : filteredChanges.length ? (
+          <div className="monitor-change-list">
+            {filteredChanges.map((change) => {
+              const review = reviews[change.change_id]?.status || 'new';
+              const tone = change.severity === 'critical' ? 'bad' : change.severity === 'warn' ? 'busy' : 'neutral';
+              const nextStatus = review === 'reviewed' ? 'new' : 'reviewed';
+              return <article className={`monitor-change monitor-change-${tone}`} key={change.change_id}>
+                <div className="monitor-change-top"><Badge tone={tone}>{pretty(change.severity || 'info')}</Badge><span className="monitor-change-kind">{pretty(change.kind)}</span><span className="monitor-change-time">{formatTime(change.after_seen_at)}</span></div>
+                <h3>{change.competitor || change.watch_name}: {change.product_name}</h3>
+                <p>{change.message}</p>
+                {(change.from_price != null || change.to_price != null) && <div className="monitor-price-track"><span>{change.from_price == null ? 'First observed' : money(change.from_price, change.from_currency || change.currency)}</span><Icon name="arrow" size={15} /><strong>{change.to_price == null ? '—' : money(change.to_price, change.to_currency || change.currency)}</strong>{change.change_pct != null && <em>{change.change_pct > 0 ? '+' : ''}{change.change_pct}%</em>}</div>}
+                <div className="monitor-evidence-links">
+                  {change.after_source_url && <a href={change.after_source_url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Current source</a>}
+                  {change.before_source_url && <a href={change.before_source_url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Previous source</a>}
+                  {change.confidence != null && <span>Extraction confidence {Math.round(change.confidence * 100)}%</span>}
+                </div>
+                <div className="monitor-change-actions"><span className={`monitor-review-status monitor-review-${review}`}>{review === 'new' ? 'Needs review' : pretty(review)}</span><div><button className="btn-ghost" onClick={() => setReview(change, nextStatus)} disabled={busy === `change-${change.change_id}`}>{review === 'reviewed' ? 'Reopen' : 'Mark reviewed'}</button>{review !== 'dismissed' ? <button className="btn-ghost" onClick={() => setReview(change, 'dismissed')} disabled={busy === `change-${change.change_id}`}>Dismiss</button> : <button className="btn-ghost" onClick={() => setReview(change, 'new')} disabled={busy === `change-${change.change_id}`}>Restore</button>}</div></div>
+              </article>;
+            })}
+          </div>
+        ) : <Empty title={filter === 'needs-review' ? 'No changes need review' : 'No changes in this view'} text={changes.length ? 'Try another review filter to see older updates.' : 'Comparable changes will appear after at least two research runs for a watched company.'} />}
+      </section>
+    </div>
+  </>;
 }
 
 /* ------------------------------------------------------------------ */

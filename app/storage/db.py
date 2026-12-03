@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS raw_evidence (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_dedup ON raw_evidence(run_id, source_url, content_hash);
 CREATE INDEX IF NOT EXISTS idx_evidence_run ON raw_evidence(run_id, source_url);
+CREATE TABLE IF NOT EXISTS change_reviews (
+    change_id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, updated_at TEXT NOT NULL
+);
 """
 
 _PG_SCHEMA = """
@@ -104,6 +107,9 @@ CREATE INDEX IF NOT EXISTS idx_evidence_run ON raw_evidence(run_id, source_url);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_offers_key ON offers(offer_key);
 CREATE INDEX IF NOT EXISTS idx_offers_canon ON offers(canonical_product_id, region);
 CREATE INDEX IF NOT EXISTS idx_offers_series ON offers(product_name, region, competitor, scraped_at);
+CREATE TABLE IF NOT EXISTS change_reviews (
+    change_id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, updated_at TEXT NOT NULL
+);
 """
 
 _NEW_COLUMNS = [
@@ -461,6 +467,31 @@ class OfferStore:
     def set_schedule_last_run(self, sid: int, ts: str) -> None:
         with self._connect() as conn:
             self._execute(conn, "UPDATE schedules SET last_run_at=? WHERE id=?", (ts, sid))
+
+    def set_schedule_enabled(self, sid: int, enabled: bool) -> bool:
+        with self._connect() as conn:
+            cur = self._execute(conn, "UPDATE schedules SET enabled=? WHERE id=?", (1 if enabled else 0, sid))
+            return cur.rowcount > 0
+
+    # ---------------- change reviews ----------------
+    def list_change_reviews(self) -> List[dict]:
+        with self._connect() as conn:
+            rows = self._execute(
+                conn,
+                "SELECT change_id, status, note, updated_at FROM change_reviews ORDER BY updated_at DESC",
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_change_review(self, change_id: str, status: str, note: Optional[str] = None) -> dict:
+        updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self._connect() as conn:
+            self._execute(
+                conn,
+                "INSERT INTO change_reviews (change_id, status, note, updated_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(change_id) DO UPDATE SET status=excluded.status, note=excluded.note, updated_at=excluded.updated_at",
+                (change_id, status, note or None, updated_at),
+            )
+        return {"change_id": change_id, "status": status, "note": note or None, "updated_at": updated_at}
 
 
 def _row_to_offer(r) -> ProductOffer:

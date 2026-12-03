@@ -308,6 +308,21 @@ Chat answers questions **only** from the evidence a research run captured:
 | `GET /research/deep/runs` | Recent research runs for the UI |
 | `GET /research/deep/runs/{run_id}` | Reload a stored run from the database |
 
+### Competitor monitoring API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /auth/status` | Confirm that the caller can manage deployment-wide watchlists |
+| `GET /schedules` | List protected recurring competitor watchlists |
+| `POST /schedules` | Create a watchlist and its research cadence |
+| `PATCH /schedules/{sid}` | Pause or resume a watchlist |
+| `DELETE /schedules/{sid}` | Remove a watchlist |
+| `GET /insights/changes?target_company=...` | Compare the latest two runs and return changes with before/after source URLs and capture times |
+| `GET /insights/change-reviews` | Read saved review states for detected changes |
+| `PATCH /insights/change-reviews/{change_id}` | Mark a change new, reviewed, or dismissed |
+
+Watchlist and review endpoints always require a configured `API_KEY`, including when anonymous public research is enabled. The frontend asks for the deployment owner key in the Competitor Monitors page and keeps it in the current browser tab. This is a single deployment-wide key, not per-user authentication or organization-level isolation.
+
 ### Storage
 
 The application supports multiple storage configurations.
@@ -437,6 +452,10 @@ Displays competitive signals such as:
 - regional snapshots
 - cross-run changes
 
+**Competitor Monitors**
+
+Creates recurring watchlists, runs them manually, pauses or resumes their cadence, and presents cross-run changes with links to the previous and current source pages. Review states are saved, and the current evidence-backed change list can be exported as Markdown. Automatic runs require `SCHEDULER_AUTOSTART=true`; the page reports when the scheduler is off.
+
 **Research Chat**
 
 Provides evidence-backed RAG interaction using stored research evidence. Answers only from captured evidence.
@@ -464,6 +483,10 @@ For a horizontally scaled deployment, generated reports, checkpoints, and other 
 The application contains scheduling support for recurring research execution.
 
 The scheduler can be configured through the application/API rather than requiring the research logic to be manually executed every time.
+
+The Competitor Monitors page provides a watchlist form, manual run action, pause/resume controls, an evidence-linked review queue, and a Markdown brief export. Each price change includes both source URLs, capture times, and extraction confidence when available. Review decisions are stored in the relational database.
+
+Watchlists are deployment-wide. The current API-key model does not provide individual accounts, team roles, or per-organization data isolation; do not treat it as a multi-tenant workspace.
 
 **Production limitation**
 
