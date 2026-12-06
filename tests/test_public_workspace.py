@@ -31,6 +31,17 @@ def test_public_workspace_bypasses_visitor_api_key(monkeypatch):
     assert TestClient(app).get("/research/runs").status_code == 200
 
 
+def test_public_workspace_keeps_persistent_monitor_controls_owner_only(monkeypatch):
+    monkeypatch.setattr(settings, "public_workspace_mode", True)
+    monkeypatch.setattr(settings, "api_key_required", True)
+    monkeypatch.setattr(settings, "api_key", "server-side-only")
+    client = TestClient(app)
+
+    assert client.get("/auth/status").status_code == 401
+    assert client.get("/schedules").status_code == 401
+    assert client.get("/insights/change-reviews").status_code == 401
+
+
 def test_rate_limit_windows_bound_unique_client_keys(monkeypatch):
     import app.api as api_module
     from starlette.requests import Request

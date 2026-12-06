@@ -22,6 +22,8 @@ services:
         value: auto
       - key: API_KEY_REQUIRED
         value: "true"
+      - key: PUBLIC_WORKSPACE_MODE
+        value: "true"
       - key: API_KEY
         sync: false
       # Free-first provider chain: Gemini primary, Groq fallback.

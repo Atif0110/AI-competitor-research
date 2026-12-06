@@ -289,8 +289,10 @@ function App() {
       setRunId(result.job_id);
       setPage('run');
       setNavOpen(false);
+      return true;
     } catch (error) {
       setToast(error.message);
+      return false;
     }
   };
 
@@ -419,7 +421,7 @@ function App() {
           )}
 
           {page === 'dashboard' && <Dashboard runId={runId} onNavigate={setPage} onOpenRun={openSavedRun} health={health} />}
-          {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} />}
+          {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} onRetry={loadHealth} />}
           {page === 'history' && <ResearchHistory onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
           {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => setPage('evidence')} onAsk={askAboutRun} notify={setToast} />}
           {page === 'deep' && (
@@ -596,7 +598,7 @@ function Dashboard({ runId, onNavigate, onOpenRun, health }) {
 /* ------------------------------------------------------------------ */
 /* continuous competitor monitoring                                    */
 /* ------------------------------------------------------------------ */
-function Monitors({ health, onStart, onOpenRun }) {
+function Monitors({ health, onStart, onOpenRun, onRetry }) {
   const [authorized, setAuthorized] = useState(null);
   const [keyDraft, setKeyDraft] = useState(() => storedOwnerKey());
   const [authMessage, setAuthMessage] = useState('');
@@ -617,6 +619,13 @@ function Monitors({ health, onStart, onOpenRun }) {
   const [competitorUrls, setCompetitorUrls] = useState('');
   const [regions, setRegions] = useState(['US']);
   const [intervalHours, setIntervalHours] = useState(24);
+  const [showOwnerLogin, setShowOwnerLogin] = useState(false);
+  const [demoCompany, setDemoCompany] = useState('Linear');
+  const [demoWebsite, setDemoWebsite] = useState('https://linear.app');
+  const [demoCompetitor, setDemoCompetitor] = useState('Asana');
+  const [demoCompetitorWebsite, setDemoCompetitorWebsite] = useState('https://asana.com');
+  const [demoRegion, setDemoRegion] = useState('US');
+  const [demoSubmitting, setDemoSubmitting] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -698,6 +707,22 @@ function Monitors({ health, onStart, onOpenRun }) {
       writeOwnerKey('');
       setAuthorized(false);
       setAuthMessage(error.message || 'The owner key was rejected.');
+    }
+  };
+
+  const runPublicDemo = async (event) => {
+    event.preventDefault();
+    setDemoSubmitting(true);
+    try {
+      await onStart({
+        company: demoCompany.trim(),
+        website: demoWebsite.trim(),
+        regions: [demoRegion],
+        focus_products: [],
+        competitors: [{ name: demoCompetitor.trim(), website: demoCompetitorWebsite.trim() }],
+      });
+    } finally {
+      setDemoSubmitting(false);
     }
   };
 
@@ -861,26 +886,98 @@ function Monitors({ health, onStart, onOpenRun }) {
     window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   };
 
+  const ownerLoginPanel = (
+    <section className="monitor-lock panel">
+      <div className="monitor-lock-mark"><Icon name="key" size={19} /></div>
+      <div>
+        <span className="eyebrow">OWNER ACCESS</span>
+        <h2>Manage recurring monitors</h2>
+        <p>Owner access is only needed to change deployment-wide watchlists and review states. AI provider credentials stay on the backend.</p>
+        <form className="monitor-unlock-form" onSubmit={unlock}>
+          <label className="field">
+            <span>Deployment owner key</span>
+            <input type="password" autoComplete="current-password" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} placeholder="Only required for owner controls" />
+          </label>
+          <button className="btn-primary" type="submit" disabled={authorized === null}>Unlock owner controls</button>
+        </form>
+        {authMessage && <p className="monitor-error" role="alert">{authMessage}</p>}
+        {authorized === null && <p className="muted" role="status">Checking owner access…</p>}
+      </div>
+    </section>
+  );
+
+  if (!health) {
+    return <>
+      <Masthead eyebrow="Competitor monitoring" title="Connecting your research desk." lede="Checking the public workspace and server-side provider configuration." />
+      <p className="monitor-loading" role="status">Connecting to the research service…</p>
+    </>;
+  }
+
+  if (health.status !== 'ok') {
+    return <>
+      <Masthead eyebrow="Competitor monitoring" title="Research service unavailable." lede="The visitor demo needs a healthy backend before it can run a comparison." />
+      <LoadError title="Could not check workspace access" message={health.message || 'The backend health check failed.'} onRetry={() => onRetry?.()} />
+    </>;
+  }
+
+  if (health.public_workspace && authorized !== true) {
+    const providerConfigured = Object.values(health.llm_models || {}).some(Boolean);
+    const providerName = health.active_llm_provider || 'configured backend provider';
+    return <>
+      <Masthead
+        eyebrow="Public research demo"
+        title="Run a live competitor check."
+        lede="Try the research engine directly. You do not need an account or an API key in your browser."
+      />
+      <section className="monitor-demo-panel panel">
+        <div className="monitor-demo-intro">
+          <span className="eyebrow">BACKEND-POWERED RESEARCH</span>
+          <h2>Compare two companies</h2>
+          <p>Runs use the deployment’s server-side {providerName} credentials; the provider key is never sent to your browser.</p>
+          {!providerConfigured ? <p className="monitor-demo-provider" role="status">No AI provider key is configured yet. The backend will use its deterministic fallback.</p> : null}
+        </div>
+        <form className="form monitor-form monitor-demo-form" onSubmit={(event) => void runPublicDemo(event)}>
+          <label className="field">
+            <span>Company to research</span>
+            <input required maxLength={150} value={demoCompany} onChange={(event) => setDemoCompany(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>Company website</span>
+            <input required type="url" maxLength={2048} value={demoWebsite} onChange={(event) => setDemoWebsite(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>Competitor</span>
+            <input required maxLength={150} value={demoCompetitor} onChange={(event) => setDemoCompetitor(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>Competitor website</span>
+            <input required type="url" maxLength={2048} value={demoCompetitorWebsite} onChange={(event) => setDemoCompetitorWebsite(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>Research region</span>
+            <select className="input" value={demoRegion} onChange={(event) => setDemoRegion(event.target.value)}>
+              {REGIONS.map((region) => <option key={region} value={region}>{region}</option>)}
+            </select>
+          </label>
+          <button className="btn-primary monitor-save" type="submit" disabled={demoSubmitting}>
+            {demoSubmitting ? 'Starting research…' : 'Run live comparison'}
+          </button>
+          <p className="monitor-demo-note">This shared demo is rate-limited. Use public information only; research results may be visible to other visitors. Recurring watchlists remain owner-managed.</p>
+        </form>
+      </section>
+      <div className="monitor-owner-toggle">
+        <button className="monitor-forget" type="button" onClick={() => setShowOwnerLogin((visible) => !visible)} aria-expanded={showOwnerLogin}>
+          {showOwnerLogin ? 'Hide owner controls' : 'Owner sign-in'}
+        </button>
+      </div>
+      {showOwnerLogin ? ownerLoginPanel : null}
+    </>;
+  }
+
   if (authorized !== true) {
     return <>
-      <Masthead eyebrow="Competitor monitoring" title="Set up your watch desk." lede="Recurring research and review history are protected by the deployment owner key." />
-      <section className="monitor-lock panel">
-        <div className="monitor-lock-mark"><Icon name="key" size={19} /></div>
-        <div>
-          <span className="eyebrow">OWNER ACCESS</span>
-          <h2>Unlock monitor controls</h2>
-          <p>This deployment currently uses one owner key for monitor management. It is held in this browser tab only. Individual team accounts and workspace roles are not configured yet.</p>
-          <form className="monitor-unlock-form" onSubmit={unlock}>
-            <label className="field">
-              <span>Workspace owner key</span>
-              <input type="password" autoComplete="current-password" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} placeholder="Paste the API_KEY from the backend settings" />
-            </label>
-            <button className="btn-primary" type="submit" disabled={authorized === null}>Unlock monitors</button>
-          </form>
-          {authMessage && <p className="monitor-error" role="alert">{authMessage}</p>}
-          {authorized === null && <p className="muted" role="status">Checking access…</p>}
-        </div>
-      </section>
+      <Masthead eyebrow="Private competitor monitoring" title="Set up your watch desk." lede="Persistent watchlists and review history are protected by the deployment owner key." />
+      {ownerLoginPanel}
     </>;
   }
 

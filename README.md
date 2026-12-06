@@ -100,6 +100,8 @@ Use `/docs` for the full request and response schema. Main endpoint groups:
 
 Protected owner and retrieval routes require the configured owner API key. Public workspace mode opens selected research, job-status, and chat routes; management endpoints remain protected. Watchlists are deployment-wide. There are no individual accounts, organization roles, or multi-tenant data boundaries.
 
+When public workspace mode is enabled, the Competitor monitors page gives visitors a one-off company comparison form instead of an owner-key prompt. Runs use the AI provider credential configured in the backend environment; provider keys are never sent to the browser. Persistent watchlist scheduling and review controls remain owner-only. Public runs are rate-limited and share the deployment's research workspace, so visitors should use public information only.
+
 ## Deployment
 
 `render.yaml` describes an API container and static frontend. Review the API URL, CORS origin, owner key, provider credentials, and storage paths for the target deployment. `VITE_API_URL` is compiled into the frontend, so changing it requires a frontend rebuild.

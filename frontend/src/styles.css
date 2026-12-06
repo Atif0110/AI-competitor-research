@@ -3119,3 +3119,19 @@ body {
 @media (max-width: 760px) {
   .workspace-topbar .site-new { width: 44px; min-width: 44px; padding: 0; justify-content: center; }
 }
+
+.monitor-demo-panel { display: grid; gap: 20px; max-width: 960px; margin-top: 26px; padding: clamp(22px, 4vw, 38px); border: 1px solid #d8d0c2; background: #fffdf7; }
+.monitor-demo-intro { max-width: 70ch; }
+.monitor-demo-intro h2 { margin-top: 7px; color: #20382d; font: 500 clamp(24px, 3vw, 32px)/1.2 var(--display); }
+.monitor-demo-intro > p { margin-top: 10px; color: #3d4b40; font-size: 13px; line-height: 1.65; }
+.monitor-demo-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 16px; margin-top: 0; }
+.monitor-demo-form .field input, .monitor-demo-form .field select { min-height: 44px; }
+.monitor-demo-form .monitor-save { grid-column: 1 / -1; justify-self: start; min-width: 220px; }
+.monitor-demo-note, .monitor-demo-provider { grid-column: 1 / -1; margin: 0; color: #5f574a; font-size: 11px; line-height: 1.6; }
+.monitor-demo-provider { padding: 10px 12px; border-left: 2px solid #75520d; background: #f5f0df; }
+.monitor-owner-toggle { max-width: 960px; margin-top: 12px; }
+
+@media (max-width: 650px) {
+  .monitor-demo-form { grid-template-columns: minmax(0, 1fr); }
+  .monitor-demo-form .monitor-save { grid-column: 1; width: 100%; }
+}
