@@ -24,6 +24,3 @@ chromadb>=0.4.24
 # Optional production PostgreSQL backend
 psycopg[binary]>=3.2
 pgvector>=0.3
-
-# Testing
-pytest>=8.0

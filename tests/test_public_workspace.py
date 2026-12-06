@@ -31,6 +31,32 @@ def test_public_workspace_bypasses_visitor_api_key(monkeypatch):
     assert TestClient(app).get("/research/runs").status_code == 200
 
 
+def test_rate_limit_windows_bound_unique_client_keys(monkeypatch):
+    import app.api as api_module
+    from starlette.requests import Request
+
+    monkeypatch.setattr(settings, "public_workspace_mode", True)
+    monkeypatch.setattr(api_module, "_MAX_RATE_KEYS", 1)
+    with api_module._rate_lock:
+        api_module._rate_window.clear()
+        api_module._public_hour_window.clear()
+
+    def request_for(ip):
+        return Request({
+            "type": "http", "method": "POST", "path": "/research/jobs",
+            "headers": [], "query_string": b"", "scheme": "http",
+            "server": ("testserver", 80), "client": (ip, 12345),
+            "http_version": "1.1", "root_path": "",
+        })
+
+    api_module._research_rate_limit(request_for("198.51.100.1"))
+    api_module._research_rate_limit(request_for("198.51.100.2"))
+
+    assert len(api_module._rate_window) == 1
+    assert len(api_module._public_hour_window) == 1
+    assert "research:198.51.100.2" in api_module._rate_window
+
+
 def test_private_workspace_still_requires_api_key(monkeypatch):
     from fastapi import HTTPException
     import pytest

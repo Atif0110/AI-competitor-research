@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Annotated, Optional
 
@@ -37,8 +38,9 @@ _insights = InsightsEngine(_store, _reviews, _pipeline.extractor.client)
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 _rate_lock = threading.Lock()
-_rate_window: dict[str, list[float]] = {}
-_public_hour_window: dict[str, list[float]] = {}
+_MAX_RATE_KEYS = 2_048
+_rate_window: OrderedDict[str, list[float]] = OrderedDict()
+_public_hour_window: OrderedDict[str, list[float]] = OrderedDict()
 
 
 class ReviewQueryRequest(BaseModel):
@@ -165,6 +167,17 @@ def _remove_finished_job(job_id: str) -> None:
         _jobs.pop(job_id, None)
 
 
+def _window_values(
+    windows: OrderedDict[str, list[float]], key: str, now: float, seconds: int
+) -> list[float]:
+    values = [timestamp for timestamp in windows.get(key, []) if now - timestamp < seconds]
+    if key not in windows and len(windows) >= _MAX_RATE_KEYS:
+        windows.popitem(last=False)
+    windows[key] = values
+    windows.move_to_end(key)
+    return values
+
+
 def _research_rate_limit(request: Request) -> None:
     """Small single-process guard against accidental runaway scraping/LLM spend.
     Put a real distributed limiter in front of multi-instance deployments.
@@ -180,10 +193,10 @@ def _research_rate_limit(request: Request) -> None:
         hour_cap = 40 if group == "chat" else 12
         key = f"{group}:{ip}"
         with _rate_lock:
-            minute_values = [t for t in _rate_window.get(key, []) if now - t < 60]
+            minute_values = _window_values(_rate_window, key, now, 60)
             if len(minute_values) >= minute_cap:
                 raise HTTPException(status_code=429, detail="public workspace limit reached; try again shortly")
-            hour_values = [t for t in _public_hour_window.get(key, []) if now - t < 3600]
+            hour_values = _window_values(_public_hour_window, key, now, 3600)
             if len(hour_values) >= hour_cap:
                 raise HTTPException(status_code=429, detail="public workspace hourly research limit reached; try again later")
             minute_values.append(now)
@@ -192,7 +205,7 @@ def _research_rate_limit(request: Request) -> None:
             _public_hour_window[key] = hour_values
         return
     with _rate_lock:
-        values = [t for t in _rate_window.get(ip, []) if now - t < 60]
+        values = _window_values(_rate_window, ip, now, 60)
         if len(values) >= settings.research_rate_limit_per_minute:
             raise HTTPException(status_code=429, detail="research rate limit exceeded; try again later")
         values.append(now)
