@@ -1,12 +1,23 @@
 # Changes and Improvement Roadmap
 
-Last reviewed: 2026-12-03
+Last reviewed: 2026-12-13
 
 ## Change log
 
 - **2026-12-03** — Initial change: added the repository assessment and prioritized improvement roadmap (documentation only).
 - **2026-12-03** — Implemented the first continuous-monitoring workflow: protected watchlists, cadence controls, manual runs, source-linked change review, persistent reviewed/dismissed states, and Markdown brief export. See the status notes below. The platform still uses one deployment-wide API key and an in-process scheduler.
 - **2026-12-03** — Extended monitor comparisons to matched source pages: substantial captured-text changes now show before/after excerpts, capture times, source links, content hashes, and a heuristic topic label.
+- **2026-12-13** — Upgraded deep research crawling with bounded parallel fetches, a shared per-host request cap, thread-local HTTP sessions, plan- and anchor-aware URL ranking, safer URL deduplication, pagination filtering, per-page crawl progress, and crawl/fetch/extraction/synthesis timing in run coverage. Added coverage metrics to the research UI. On the same eight-page local benchmark (120 ms server response delay), crawl time fell from 1.042 s sequential to 0.551 s with a peak of two concurrent requests (47% faster; no failed pages).
+
+### Deep research crawler (implemented)
+
+- Fetch page batches concurrently, controlled by `DEEP_CONCURRENCY` (capped at 8) and `DEEP_MAX_CONCURRENCY_PER_HOST`; keep extraction, callbacks, source-reference assignment, and persistence in selected order so parallel timing does not reorder evidence.
+- Enforce the per-host cap across concurrent fetcher instances in the process and use thread-local Requests sessions. Honor configured per-host spacing and robots rules; validate redirected destinations before fetching them.
+- Prioritize links using URL paths, anchor labels, plan keywords, subject, objective, and research questions. Filter authentication flows and pagination; strip tracking parameters and sort query keys while preserving meaningful query variants and case-sensitive paths.
+- Keep failed pages in the crawl result and persist successful page text even if downstream page processing raises. Expose selected/discovered counts, depth, concurrency peak, and crawl/fetch/extraction/synthesis timings in run coverage and the research result panel.
+- Preserve existing synchronous API behavior; the crawler also exposes `acrawl()` for callers already inside an asyncio event loop.
+
+**Verification:** `pytest -q` passes all 164 tests on the integrated `main`, including checks for bounded concurrency, deduplication, depth/page limits, timeout retries, and evidence retention after a processing failure. The repeatable local benchmark fetched all eight pages successfully; baseline 1.042 s at one active request, updated crawler 0.551 s at two active requests.
 
 ## Current baseline
 

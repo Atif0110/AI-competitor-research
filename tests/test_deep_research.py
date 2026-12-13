@@ -165,6 +165,11 @@ def test_deep_research_url_run_is_cited_and_retrievable(site, env):
 
     assert result.status in (ResearchStatus.completed, ResearchStatus.partial)
     assert result.coverage.pages_fetched >= 2
+    assert result.coverage.pages_selected >= result.coverage.pages_fetched
+    assert result.coverage.crawl_concurrency_peak >= 1
+    assert result.coverage.pages_in_flight == 0
+    assert result.coverage.crawl_duration_s > 0
+    assert "Crawl coverage" in result.report_markdown
     assert result.sections and result.citations
     assert all(c.ref.startswith("S") for c in result.citations)
     assert "[S" in result.report_markdown and "Sources" in result.report_markdown
@@ -467,3 +472,28 @@ def test_research_chat_endpoints(site, env, monkeypatch):
     reloaded = client.get(f"/research/deep/runs/{run.run_id}")
     assert reloaded.status_code == 200
     assert reloaded.json()["report_markdown"] == run.report_markdown
+
+
+def test_deep_pipeline_retains_fetched_page_if_extraction_callback_fails(site, env, monkeypatch):
+    def fail_save_sections(*_args, **_kwargs):
+        raise RuntimeError("simulated section storage failure")
+
+    monkeypatch.setattr(DocumentStore, "save_sections", fail_save_sections)
+    pipeline = DeepResearchPipeline()
+
+    result = pipeline.run(
+        ResearchRequest(
+            mode=ResearchMode.url,
+            url=site,
+            question="What does Acme offer?",
+            max_pages=1,
+            max_depth=0,
+            use_search=False,
+            use_llm=False,
+        )
+    )
+
+    assert result.status == ResearchStatus.partial
+    assert result.coverage.pages_fetched == 1
+    assert result.pages and result.pages[0]["chars"] > 0
+    assert any("page callback failed" in error for error in result.errors)

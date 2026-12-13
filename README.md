@@ -15,6 +15,8 @@ Request -> source discovery and URL checks -> HTTP/Playwright fetch -> structure
 
 The competitor workflow also stores structured offers and reviews for price, change, regional, positioning, and sentiment queries. The general workflow stores source passages for citation and retrieval.
 
+Deep research crawls pages in bounded concurrent batches and processes evidence in a stable order. Its run coverage reports selected and discovered pages, peak parallel fetches, depth reached, and time spent crawling, fetching, extracting, and synthesizing.
+
 ## Stack
 
 - Python, FastAPI, Pydantic, SQLAlchemy
@@ -83,6 +85,9 @@ Variables are read from the process environment and, when present, a root `.env`
 | `FIRECRAWL_API_KEY` | Optional Firecrawl credential. |
 | `CORS_ORIGINS` | Comma-separated browser origins allowed by the API. |
 | `VITE_API_URL` | API base URL embedded into the frontend at build time. |
+| `DEEP_MAX_PAGES`, `DEEP_MAX_DEPTH`, `DEEP_MAX_PAGES_PER_HOST` | Per-run page, crawl-depth, and per-site limits. |
+| `DEEP_CONCURRENCY`, `DEEP_MAX_CONCURRENCY_PER_HOST` | Maximum parallel page fetches per run and per host. Concurrency is capped at eight. |
+| `DEEP_PER_HOST_DELAY` | Minimum spacing between requests to the same host. |
 
 The provider chain skips providers without credentials. `/health` reports the selected provider and whether public workspace mode is enabled; it does not verify provider credentials or prove that an external run will succeed.
 

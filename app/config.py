@@ -412,6 +412,12 @@ class Settings:
         )
     )
 
+    deep_max_concurrency_per_host: int = field(
+        default_factory=lambda: int(
+            os.getenv("DEEP_MAX_CONCURRENCY_PER_HOST", "2")
+        )
+    )
+
     deep_per_host_delay: float = field(
         default_factory=lambda: float(
             os.getenv("DEEP_PER_HOST_DELAY", "1.0")

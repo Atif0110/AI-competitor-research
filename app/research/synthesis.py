@@ -328,6 +328,11 @@ def _assemble_report(
         f"{coverage.sections} sections / {coverage.facts} facts / "
         f"{coverage.characters:,} characters  "
     )
+    lines.append(
+        f"**Crawl coverage:** {coverage.pages_selected} of {coverage.pages_discovered} "
+        f"pages selected / peak {coverage.crawl_concurrency_peak} concurrent / "
+        f"depth {coverage.crawl_depth_reached} / {coverage.crawl_duration_s:.1f}s  "
+    )
     if coverage.search_backend and coverage.search_backend != "none":
         lines.append(f"**Search backend:** {coverage.search_backend}  ")
     if coverage.provider:

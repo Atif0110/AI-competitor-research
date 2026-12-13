@@ -111,6 +111,7 @@ class PageDocument(BaseModel):
     text: str = ""
     markdown: str = ""
     links: List[str] = Field(default_factory=list)
+    link_labels: Dict[str, str] = Field(default_factory=dict)
     depth: int = 0
     fetched_at: datetime = Field(default_factory=_utcnow)
     content_hash: str = ""
@@ -179,9 +180,17 @@ class ResearchCoverage(BaseModel):
     """Honest accounting of what the run did and did not do."""
 
     pages_discovered: int = 0
+    pages_selected: int = 0
     pages_fetched: int = 0
     pages_failed: int = 0
     pages_skipped: int = 0
+    pages_in_flight: int = 0
+    crawl_depth_reached: int = 0
+    crawl_concurrency_peak: int = 0
+    crawl_duration_s: float = 0.0
+    fetch_duration_s: float = 0.0
+    extraction_duration_s: float = 0.0
+    synthesis_duration_s: float = 0.0
     external_sources: int = 0
     search_queries: int = 0
     sections: int = 0

@@ -20,10 +20,11 @@ import re
 import threading
 import time
 import urllib.robotparser
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import urlencode, urldefrag, urljoin, urlparse
 
 from app.config import settings
 from app.scrapers.base import ProxyPool
@@ -76,6 +77,7 @@ class ParsedPage:
     text: str = ""
     markdown: str = ""
     links: List[str] = field(default_factory=list)
+    link_labels: Dict[str, str] = field(default_factory=dict)
 
 
 class Block:
@@ -350,12 +352,18 @@ def parse_page(html: str, base_url: str) -> ParsedPage:
     title = re.sub(r"\s+", " ", html_lib.unescape(parser.title)).strip()
     description = re.sub(r"\s+", " ", html_lib.unescape(parser.description)).strip()
     links = []
+    link_labels: Dict[str, str] = {}
     seen: Set[str] = set()
-    for href, _anchor in parser.links:
+    for href, anchor in parser.links:
         absolute = normalize_link(href, base_url)
-        if absolute and absolute not in seen:
+        if not absolute:
+            continue
+        if absolute not in seen:
             seen.add(absolute)
             links.append(absolute)
+        anchor = re.sub(r"\s+", " ", anchor or "").strip()
+        if anchor and len(anchor) > len(link_labels.get(absolute, "")):
+            link_labels[absolute] = anchor[:240]
 
     return ParsedPage(
         title=title[:300],
@@ -363,6 +371,7 @@ def parse_page(html: str, base_url: str) -> ParsedPage:
         text=parser.text,
         markdown=parser.markdown,
         links=links,
+        link_labels=link_labels,
     )
 
 
@@ -393,7 +402,7 @@ def normalize_link(href: str, base_url: str) -> Optional[str]:
         for k, v in parse_qsl_safe(parsed.query)
         if not k.lower().startswith(("utm_", "gclid", "fbclid", "ref_", "mc_"))
     ]
-    query = "&".join(f"{k}={v}" for k, v in kept)
+    query = urlencode(sorted(kept, key=lambda item: (item[0].lower(), item[1])))
     return _rebuild(parsed.scheme, parsed.netloc, parsed.path, query)
 
 
@@ -425,6 +434,7 @@ class RobotsGate:
         self.user_agent = user_agent
         self._cache: Dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
         self._lock = threading.Lock()
+        self._origin_locks: Dict[str, threading.Lock] = {}
 
     def allowed(self, url: str, session=None) -> bool:
         if not self.enabled:
@@ -432,11 +442,14 @@ class RobotsGate:
         parsed = urlparse(url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
         with self._lock:
-            parser = self._cache.get(origin, "missing")
-        if parser == "missing":
-            parser = self._load(origin, session)
+            origin_lock = self._origin_locks.setdefault(origin, threading.Lock())
+        with origin_lock:
             with self._lock:
-                self._cache[origin] = parser
+                parser = self._cache.get(origin, "missing")
+            if parser == "missing":
+                parser = self._load(origin, session)
+                with self._lock:
+                    self._cache[origin] = parser
         if parser is None:
             return True  # no robots.txt or unreadable -> allowed
         try:
@@ -448,11 +461,12 @@ class RobotsGate:
         try:
             if not is_public_http_url(f"{origin}/robots.txt"):
                 return None
-            response = safe_http_get(
-                f"{origin}/robots.txt",
-                headers={"User-Agent": self.user_agent},
-                timeout=10,
-            )
+            with _host_slot(urlparse(origin).netloc.lower()):
+                response = safe_http_get(
+                    f"{origin}/robots.txt",
+                    headers={"User-Agent": self.user_agent},
+                    timeout=10,
+                )
         except Exception:
             logger.debug("robots.txt unreachable for %s", origin, exc_info=True)
             return None
@@ -466,8 +480,29 @@ class RobotsGate:
         return parser
 
 
+_HOST_GATE = threading.Condition()
+_HOST_ACTIVE: Dict[str, int] = {}
+_HOST_NEXT_REQUEST: Dict[str, float] = {}
+
+
+@contextmanager
+def _host_slot(host: str):
+    """Share a bounded per-domain request cap across concurrent research runs."""
+    limit = max(1, min(8, int(settings.deep_max_concurrency_per_host)))
+    with _HOST_GATE:
+        while _HOST_ACTIVE.get(host, 0) >= limit:
+            _HOST_GATE.wait()
+        _HOST_ACTIVE[host] = _HOST_ACTIVE.get(host, 0) + 1
+    try:
+        yield
+    finally:
+        with _HOST_GATE:
+            _HOST_ACTIVE[host] = max(0, _HOST_ACTIVE.get(host, 1) - 1)
+            _HOST_GATE.notify_all()
+
+
 class Fetcher:
-    """HTTP fetcher with retries, politeness delays and proxy rotation."""
+    """HTTP fetcher with bounded domain concurrency, retries, and politeness delays."""
 
     def __init__(
         self,
@@ -478,8 +513,6 @@ class Fetcher:
         proxies: Optional[List[str]] = None,
         proxy_by_region: Optional[Dict[str, List[str]]] = None,
     ):
-        import requests
-
         self.timeout = timeout or settings.request_timeout_seconds
         self.max_retries = max_retries if max_retries is not None else settings.max_retries
         self.per_host_delay = (
@@ -492,38 +525,58 @@ class Fetcher:
         self.robots = RobotsGate(
             settings.deep_respect_robots if respect_robots is None else respect_robots
         )
-        self._session = (
+        self._local = threading.local()
+        self._sessions = []
+        self._sessions_lock = threading.Lock()
+
+    def _new_session(self):
+        import requests
+
+        session = (
             create_public_session()
             if public_fetch_guard_enabled()
             else requests.Session()
         )
-        self._session.headers.update(
+        session.headers.update(
             {
                 "User-Agent": _USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             }
         )
-        self._last_hit: Dict[str, float] = {}
-        self._lock = threading.Lock()
+        with self._sessions_lock:
+            self._sessions.append(session)
+        return session
+
+    @property
+    def _session(self):
+        """Requests sessions are thread-local; a Session is not shared across workers."""
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._new_session()
+            self._local.session = session
+        return session
 
     def _wait_for_host(self, host: str) -> None:
-        if self.per_host_delay <= 0:
+        delay = max(0.0, float(self.per_host_delay))
+        if delay <= 0:
             return
-        with self._lock:
-            last = self._last_hit.get(host, 0.0)
-            wait = (last + self.per_host_delay) - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._last_hit[host] = time.monotonic()
+        now = time.monotonic()
+        with _HOST_GATE:
+            request_at = max(now, _HOST_NEXT_REQUEST.get(host, now))
+            _HOST_NEXT_REQUEST[host] = request_at + delay
+        wait = request_at - now
+        if wait > 0:
+            time.sleep(wait)
 
     def fetch(self, url: str, region: Optional[str] = None) -> FetchResult:
         if public_fetch_guard_enabled() and not is_public_http_url(url):
             return FetchResult(url=url, ok=False, status=None, error="blocked non-public or invalid URL")
-        host = urlparse(url).netloc
-        if not self.robots.allowed(url, self._session):
+        if not self.robots.allowed(url):
             return FetchResult(url=url, ok=False, status=None, error="blocked by robots.txt")
+        return self._fetch_with_slot(url, region)
 
+    def _fetch_with_slot(self, url: str, region: Optional[str]) -> FetchResult:
         proxy = (
             self.proxy_pool.next(region)
             if self.proxy_pool.enabled and not public_fetch_guard_enabled()
@@ -534,17 +587,28 @@ class Fetcher:
         started = time.monotonic()
 
         for attempt in range(1, max(1, self.max_retries) + 1):
-            self._wait_for_host(host)
-            try:
-                response = self._session.get(
-                    url,
-                    timeout=self.timeout,
-                    proxies=proxies,
-                    allow_redirects=False,
-                )
-            except Exception as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
-                logger.debug("fetch attempt %d failed for %s: %s", attempt, url, exc)
+            host = urlparse(url).netloc.lower()
+            if public_fetch_guard_enabled() and not is_public_http_url(url):
+                last_error = "blocked redirect to non-public or invalid URL"
+                break
+            if not self.robots.allowed(url):
+                last_error = "blocked by robots.txt"
+                break
+            request_error = None
+            with _host_slot(host):
+                self._wait_for_host(host)
+                try:
+                    response = self._session.get(
+                        url,
+                        timeout=self.timeout,
+                        proxies=proxies,
+                        allow_redirects=False,
+                    )
+                except Exception as exc:
+                    request_error = exc
+            if request_error is not None:
+                last_error = f"{type(request_error).__name__}: {request_error}"
+                logger.debug("fetch attempt %d failed for %s: %s", attempt, url, request_error)
                 time.sleep(min(4.0, 0.75 * attempt))
                 continue
 
@@ -558,8 +622,6 @@ class Fetcher:
                     last_error = "blocked redirect to non-public or invalid URL"
                     break
                 if attempt < max(1, self.max_retries):
-                    # Follow only after validating each hop; the next request
-                    # uses the validated destination and disallows redirects.
                     url = redirect_url
                     continue
                 last_error = "too many redirects"
@@ -568,7 +630,6 @@ class Fetcher:
             if response.status_code >= 400:
                 last_error = f"http {response.status_code}"
                 if response.status_code in (401, 403, 404, 410):
-                    # Pointless to retry: the page is blocked or gone.
                     break
                 time.sleep(min(4.0, 0.75 * attempt))
                 continue
@@ -595,31 +656,24 @@ class Fetcher:
                 )
 
             return FetchResult(
-                url=url,
-                ok=True,
-                status=response.status_code,
-                html=response.text,
-                final_url=final_url,
-                content_type=content_type,
-                proxy_used=proxy,
-                scraper="http",
-                elapsed_ms=int((time.monotonic() - started) * 1000),
+                url=url, ok=True, status=response.status_code, html=response.text,
+                final_url=final_url, content_type=content_type, proxy_used=proxy,
+                scraper="http", elapsed_ms=int((time.monotonic() - started) * 1000),
             )
 
         return FetchResult(
-            url=url,
-            ok=False,
-            status=None,
-            error=last_error or "fetch failed",
-            proxy_used=proxy,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            url=url, ok=False, status=None, error=last_error or "fetch failed",
+            proxy_used=proxy, elapsed_ms=int((time.monotonic() - started) * 1000),
         )
 
     def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
+        with self._sessions_lock:
+            sessions, self._sessions = self._sessions, []
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:
+                logger.debug("could not close HTTP session", exc_info=True)
 
 
 def content_hash(text: str) -> str:

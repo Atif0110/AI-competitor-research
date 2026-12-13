@@ -15,11 +15,15 @@ Every fetched page is returned as a ``PageDocument`` with evidence metadata
 """
 from __future__ import annotations
 
+import asyncio
+import heapq
+import itertools
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 from app.config import settings
 from app.research.fetching import (
@@ -39,16 +43,33 @@ logger = logging.getLogger(__name__)
 _HIGH_SIGNAL_SEGMENTS = {
     "pricing", "price", "plans", "plan", "products", "product", "features",
     "compare", "comparison", "vs", "alternatives", "reviews", "review",
-    "customers", "stories", "case-studies", "faq", "docs", "documentation",
-    "guides", "blog", "news", "about", "company", "team", "enterprise",
+    "customers", "stories", "case-studies", "case-study", "testimonials",
+    "faq", "docs", "documentation", "guides", "blog", "news", "updates",
+    "changelog", "release-notes", "about", "company", "team", "enterprise",
     "security", "integrations", "download", "specs", "specifications",
 }
 
 _LOW_SIGNAL_SEGMENTS = {
     "login", "signup", "sign-in", "sign-up", "register", "cart", "checkout",
     "account", "profile", "settings", "logout", "privacy", "terms", "legal",
-    "cookie", "cookies", "press", "careers", "jobs", "community", "events",
-    "webinars", "podcast", "rss", "sitemap", "search", "tag", "tags",
+    "cookie", "cookies", "press", "careers", "career", "jobs", "community",
+    "events", "webinars", "podcast", "rss", "sitemap", "search", "tag", "tags",
+}
+
+_ALWAYS_SKIP_SEGMENTS = {
+    "login", "signup", "sign-in", "sign-up", "register", "cart", "checkout",
+    "account", "profile", "settings", "logout", "sitemap", "rss",
+}
+
+_PAGINATION_KEYS = {"page", "paged", "offset", "cursor", "after", "before", "start"}
+
+_PLAN_STOP_WORDS = {
+    "about", "across", "after", "also", "among", "and", "are", "based", "being",
+    "between", "can", "does", "each", "from", "have", "how", "into", "into", "its",
+    "many", "more", "most", "other", "their", "them", "there", "these", "they",
+    "this", "those", "through", "under", "what", "when", "where", "which", "while",
+    "with", "within", "without", "would", "your", "company", "competitor", "evidence",
+    "research", "source", "sources", "page", "pages", "information", "findings",
 }
 
 _TYPE_SEGMENTS = {
@@ -71,6 +92,8 @@ class CrawlBudget:
     max_pages_per_host: int = 8
     follow_external: bool = True
     max_external: int = 4
+    concurrency: int = 3
+    max_concurrency_per_host: int = 2
 
     @classmethod
     def from_plan(cls, plan: ResearchPlan, overrides: Optional[dict] = None) -> "CrawlBudget":
@@ -81,6 +104,8 @@ class CrawlBudget:
             max_pages_per_host=int(settings.deep_max_pages_per_host),
             follow_external=bool(overrides.get("follow_external", True)),
             max_external=int(overrides.get("max_external", 4)),
+            concurrency=max(1, min(8, int(settings.deep_concurrency))),
+            max_concurrency_per_host=max(1, min(8, int(settings.deep_max_concurrency_per_host))),
         )
 
 
@@ -91,6 +116,12 @@ class CrawlOutcome:
     external_used: int = 0
     budget_exhausted: bool = False
     errors: List[str] = field(default_factory=list)
+    pages_selected: int = 0
+    pages_in_flight: int = 0
+    max_in_flight: int = 0
+    max_depth_reached: int = 0
+    fetch_duration_s: float = 0.0
+    crawl_duration_s: float = 0.0
 
     @property
     def fetched(self) -> List[PageDocument]:
@@ -119,24 +150,46 @@ def classify_by_url(url: str, title: str = "", snippet: str = "") -> PageType:
     return best[1]
 
 
-def url_score(url: str, plan: ResearchPlan) -> float:
-    """Frontier priority: how promising is this URL for the plan?"""
+def _plan_terms(plan: ResearchPlan) -> Set[str]:
+    context = " ".join([
+        plan.objective,
+        plan.subject,
+        *plan.keywords[:40],
+        *plan.sub_questions[:8],
+        *plan.search_queries[:8],
+    ]).lower()
+    return {
+        token for token in re.findall(r"[a-z0-9]{3,}", context)
+        if token not in _PLAN_STOP_WORDS and not token.isdigit()
+    }
+
+
+def url_score(url: str, plan: ResearchPlan, anchor_text: str = "") -> float:
+    """Frontier priority from both URL signals and the planned research question."""
     parsed = urlparse(url)
     path = parsed.path.lower()
     segments = [s for s in path.split("/") if s]
+    anchor = (anchor_text or "").lower()
     score = 0.0
 
-    if any(segment in _HIGH_SIGNAL_SEGMENTS for segment in segments):
+    if any(segment in _HIGH_SIGNAL_SEGMENTS for segment in segments) or any(
+        segment in anchor for segment in _HIGH_SIGNAL_SEGMENTS
+    ):
         score += 3.0
-    if any(segment in _LOW_SIGNAL_SEGMENTS for segment in segments):
+    if any(segment in _LOW_SIGNAL_SEGMENTS for segment in segments) or any(
+        segment in anchor for segment in _LOW_SIGNAL_SEGMENTS
+    ):
         score -= 4.0
 
-    slug = "-".join(segments)
-    for keyword in plan.keywords[:20]:
-        if keyword in slug:
-            score += 1.5
+    url_terms = set(re.findall(r"[a-z0-9]{3,}", " ".join(segments)))
+    anchor_terms = set(re.findall(r"[a-z0-9]{3,}", anchor))
+    terms = _plan_terms(plan)
+    url_hits = url_terms & terms
+    anchor_hits = anchor_terms & terms
+    score += min(4.0, len(url_hits) * 1.25)
+    score += min(5.0, len(anchor_hits) * 1.75)
     for wanted in plan.page_types[:6]:
-        if wanted.value in path:
+        if wanted.value in path or wanted.value in anchor:
             score += 1.0
 
     depth = len(segments)
@@ -171,101 +224,246 @@ class Crawler:
         seeds: Sequence[str],
         plan: ResearchPlan,
         on_page=None,
+        on_progress=None,
     ) -> CrawlOutcome:
+        """Synchronous wrapper retained for existing API and CLI callers."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.acrawl(seeds, plan, on_page, on_progress))
+        raise RuntimeError("Crawler.crawl cannot run inside an event loop; await Crawler.acrawl")
+
+    async def acrawl(
+        self,
+        seeds: Sequence[str],
+        plan: ResearchPlan,
+        on_page=None,
+        on_progress=None,
+    ) -> CrawlOutcome:
+        """Fetch a relevance-ranked frontier concurrently, then process it in order."""
+        started = time.monotonic()
         outcome = CrawlOutcome()
-        queue: List[Tuple[float, int, str]] = []
+        queue: List[Tuple[float, int, int, str, str]] = []
+        sequence = itertools.count()
         seen: Set[str] = set()
         host_counts: Dict[str, int] = {}
         external_used = 0
+        concurrency = max(1, min(8, int(self.budget.concurrency)))
+        per_host_concurrency = max(1, min(concurrency, int(self.budget.max_concurrency_per_host)))
+        plan_terms = _plan_terms(plan)
 
         def host_of(url: str) -> str:
             return urlparse(url).netloc.lower()
 
-        def enqueue(url: str, depth: int, priority_bonus: float = 0.0) -> None:
+        def progress(event: str, **data) -> None:
+            if not on_progress:
+                return
+            try:
+                on_progress({"event": event, **data})
+            except Exception:
+                logger.debug("crawl progress callback failed", exc_info=True)
+
+        def enqueue(
+            url: str,
+            depth: int,
+            priority_bonus: float = 0.0,
+            anchor_text: str = "",
+            discovered: bool = True,
+        ) -> bool:
             if public_fetch_guard_enabled() and not is_public_http_url(url):
-                return
+                return False
+            normalized = normalize_link(url, url)
+            if not normalized:
+                return False
+            url = normalized
             key = _dedupe_key(url)
-            if not key or key in seen:
-                return
-            if depth > self.budget.max_depth:
-                return
+            if not key or key in seen or depth > self.budget.max_depth:
+                return False
             if not looks_like_document(url):
-                return
+                return False
+            parsed = urlparse(url)
+            path_segments = {part.lower() for part in parsed.path.split("/") if part}
+            if path_segments & _ALWAYS_SKIP_SEGMENTS:
+                return False
+            query_keys = {key.lower() for key, _ in parse_qsl(parsed.query, keep_blank_values=True)}
+            if discovered and query_keys & _PAGINATION_KEYS:
+                return False
+            low_signal = {
+                "privacy", "terms", "legal", "cookies", "cookie", "press",
+                "careers", "career", "jobs", "events", "webinars", "podcast",
+            }
+            if path_segments & low_signal:
+                anchor_terms = set(re.findall(r"[a-z0-9]{3,}", anchor_text.lower()))
+                if not (path_segments & plan_terms or anchor_terms & plan_terms):
+                    return False
+
             host = host_of(url)
             external = bool(self.approved_hosts) and host not in self.approved_hosts
+            score = url_score(url, plan, anchor_text)
             if external:
                 if not self.budget.follow_external:
-                    return
-                if external_used >= self.budget.max_external + depth:
-                    return
-                if host_counts.get(host, 0) >= 2:
-                    return
+                    return False
+                if external_used >= self.budget.max_external + depth or host_counts.get(host, 0) >= 2:
+                    return False
+                # Cross-domain links should have a clear research signal.
+                if discovered and score < 2.0:
+                    return False
+
             seen.add(key)
             outcome.frontier_seen += 1
-            queue.append((-(url_score(url, plan) + priority_bonus), depth, url))
+            heapq.heappush(
+                queue,
+                (-(score + priority_bonus), depth, next(sequence), url, anchor_text),
+            )
+            return True
 
         for seed in seeds:
-            enqueue(seed, 0, priority_bonus=6.0)
+            enqueue(seed, 0, priority_bonus=6.0, discovered=False)
 
-        queue.sort(key=lambda item: (item[0], item[1]))
-
+        host_page_limit = max(1, int(self.budget.max_pages_per_host))
         while queue:
-            if len(outcome.pages) >= self.budget.max_pages:
-                outcome.budget_exhausted = True
+            remaining = int(self.budget.max_pages) - outcome.pages_selected
+            if remaining <= 0:
+                outcome.budget_exhausted = bool(queue)
                 break
-            _priority, depth, url = queue.pop(0)
-            host = host_of(url)
-            if host_counts.get(host, 0) >= self.budget.max_pages_per_host:
-                continue
 
-            document = self._fetch_one(url, depth, plan)
-            outcome.pages.append(document)
-            host_counts[host] = host_counts.get(host, 0) + 1
-
-            if host not in self.approved_hosts and self.approved_hosts:
-                external_used += 1
-
-            if not document.usable:
-                continue
-            if on_page:
-                try:
-                    on_page(document)
-                except Exception:
-                    logger.debug("page callback failed", exc_info=True)
-
-            if depth < self.budget.max_depth:
-                for link in document.links[:60]:
-                    enqueue(link, depth + 1)
-            if depth == 0 and not document.links and self.budget.max_depth >= 1:
-                # A JavaScript-only site exposes no crawlable links at all.
-                # Only then are well-known paths worth a speculative request;
-                # enqueue() de-duplicates, so this costs nothing extra when a
-                # link already reached them.
+            batch: List[Tuple[str, int, bool]] = []
+            batch_hosts: Dict[str, int] = {}
+            deferred: List[Tuple[float, int, int, str, str]] = []
+            while queue and len(batch) < min(concurrency, remaining):
+                item = heapq.heappop(queue)
+                _priority, depth, _order, url, _anchor = item
                 host = host_of(url)
-                scheme = urlparse(url).scheme
-                for segment in ("pricing", "products", "product", "about", "docs"):
-                    enqueue(f"{scheme}://{host}/{segment}", 1, priority_bonus=2.0)
+                if host_counts.get(host, 0) >= host_page_limit:
+                    continue
+                if batch_hosts.get(host, 0) >= per_host_concurrency:
+                    deferred.append(item)
+                    continue
+                is_external = bool(self.approved_hosts) and host not in self.approved_hosts
+                if is_external and (
+                    host_counts.get(host, 0) >= 2
+                    or external_used >= self.budget.max_external + depth
+                ):
+                    continue
+                batch.append((url, depth, is_external))
+                batch_hosts[host] = batch_hosts.get(host, 0) + 1
+                host_counts[host] = host_counts.get(host, 0) + 1
+                if is_external:
+                    external_used += 1
+            for item in deferred:
+                heapq.heappush(queue, item)
+            if not batch:
+                break
 
-                # Additional fallback: try to discover more URLs for this host
-                # when no links were found at all (e.g., JS-heavy sites)
-                try:
-                    from app.research.url_discovery import discover_urls_for_host
-                    discovered = discover_urls_for_host(url, max_urls=20)
-                    for discovered_url in discovered:
-                        enqueue(discovered_url, 1, priority_bonus=1.0)
-                except Exception:
-                    # Fallback to hardcoded paths if discovery fails
-                    host = host_of(url)
-                    scheme = urlparse(url).scheme
+            outcome.pages_selected += len(batch)
+            outcome.pages_in_flight = len(batch)
+            outcome.max_in_flight = max(outcome.max_in_flight, outcome.pages_in_flight)
+            progress(
+                "crawl_batch_started",
+                pages_selected=outcome.pages_selected,
+                pages_in_flight=outcome.pages_in_flight,
+                frontier=outcome.frontier_seen,
+            )
+            for url, depth, is_external in batch:
+                progress(
+                    "page_started",
+                    url=url,
+                    depth=depth,
+                    external=is_external,
+                    pages_selected=outcome.pages_selected,
+                    pages_in_flight=outcome.pages_in_flight,
+                )
+
+            fetch_started = time.monotonic()
+            fetched = await asyncio.gather(
+                *(asyncio.to_thread(self._fetch_one, url, depth, plan) for url, depth, _ in batch),
+                return_exceptions=True,
+            )
+            outcome.fetch_duration_s += time.monotonic() - fetch_started
+            outcome.pages_in_flight = 0
+
+            documents: List[PageDocument] = []
+            for (url, depth, _is_external), value in zip(batch, fetched):
+                if isinstance(value, BaseException):
+                    logger.warning("unexpected crawler failure for %s (%s)", url, type(value).__name__)
+                    document = PageDocument(
+                        url=url,
+                        final_url=url,
+                        status="failed",
+                        error=f"unexpected fetch error: {type(value).__name__}",
+                        depth=depth,
+                        page_type=classify_by_url(url),
+                    )
+                    outcome.errors.append(f"{url}: {type(value).__name__}")
+                else:
+                    document = value
+                documents.append(document)
+
+            for document in documents:
+                outcome.pages.append(document)
+                outcome.max_depth_reached = max(outcome.max_depth_reached, document.depth)
+                progress(
+                    "page_completed",
+                    url=document.url,
+                    depth=document.depth,
+                    status=document.status,
+                    error=document.error,
+                    pages_selected=outcome.pages_selected,
+                    pages_in_flight=0,
+                    pages_fetched=len(outcome.fetched),
+                    pages_failed=len(outcome.failed),
+                )
+                if not document.usable:
+                    continue
+                if on_page:
+                    try:
+                        on_page(document)
+                    except Exception as exc:
+                        outcome.errors.append(
+                            f"page callback failed for {document.url}: {type(exc).__name__}"
+                        )
+                        logger.exception("page callback failed for %s", document.url)
+
+                if document.depth >= self.budget.max_depth:
+                    continue
+                in_domain_added = 0
+                for link in document.links[:60]:
+                    if enqueue(
+                        link,
+                        document.depth + 1,
+                        anchor_text=document.link_labels.get(link, ""),
+                    ) and (not self.approved_hosts or host_of(link) in self.approved_hosts):
+                        in_domain_added += 1
+
+                if document.depth == 0 and in_domain_added == 0 and self.budget.max_depth >= 1:
+                    # JavaScript-only sites may expose no useful links in HTML.
+                    root = document.final_url or document.url
+                    host = host_of(root)
+                    scheme = urlparse(root).scheme
                     for segment in ("pricing", "products", "product", "about", "docs"):
                         enqueue(f"{scheme}://{host}/{segment}", 1, priority_bonus=2.0)
-
-            queue.sort(key=lambda item: (item[0], item[1]))
+                    try:
+                        for discovered_url in discover_urls_for_host(root, max_urls=20):
+                            enqueue(discovered_url, 1, priority_bonus=1.0)
+                    except Exception as exc:
+                        logger.debug("URL discovery failed for %s: %s", root, exc)
 
         outcome.external_used = external_used
+        outcome.crawl_duration_s = time.monotonic() - started
+        outcome.pages_in_flight = 0
+        progress(
+            "crawl_completed",
+            pages_selected=outcome.pages_selected,
+            pages_in_flight=0,
+            pages_fetched=len(outcome.fetched),
+            pages_failed=len(outcome.failed),
+            pages_discovered=outcome.frontier_seen,
+            depth_reached=outcome.max_depth_reached,
+            concurrency_peak=outcome.max_in_flight,
+            duration_s=round(outcome.crawl_duration_s, 3),
+        )
         return outcome
 
-    # ------------------------------------------------------------------
     def _fetch_one(self, url: str, depth: int, plan: ResearchPlan) -> PageDocument:
         result: FetchResult = self.fetcher.fetch(url)
 
@@ -342,6 +540,7 @@ class Crawler:
             text=text,
             markdown=parsed.markdown[: self.max_chars],
             links=parsed.links,
+            link_labels=parsed.link_labels,
             depth=depth,
             scraper=result.scraper,
             content_hash=content_hash(text),
@@ -402,5 +601,12 @@ def _relevance(text: str, head: str, plan: ResearchPlan) -> float:
 
 def _dedupe_key(url: str) -> str:
     parsed = urlparse(url)
-    path = re.sub(r"/+$", "", (parsed.path or "/").lower())
-    return f"{parsed.netloc.lower()}{path}"
+    path = re.sub(r"/+$", "", parsed.path or "/") or "/"
+    query = urlencode(
+        sorted(
+            (key, value)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if not key.lower().startswith(("utm_", "gclid", "fbclid", "ref_", "mc_"))
+        )
+    )
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}?{query}"

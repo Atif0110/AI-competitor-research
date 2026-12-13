@@ -1684,6 +1684,7 @@ function DeepResearch({ result, onResult, onChat, notify, health, onNeedKey }) {
           <section className="stat-row" aria-label="Coverage">
             <Stat label="Status" value={pretty(result.status)} note={`${result.duration_s}s elapsed`} />
             <Stat label="Source quality" value={`${num(coverage?.pages_fetched)} fetched`} note={`${num(coverage?.pages_failed)} failed · ${num(coverage?.pages_skipped)} skipped`} />
+            <Stat label="Crawl performance" value={`${num(coverage?.crawl_concurrency_peak)} max parallel`} note={`${Number(coverage?.crawl_duration_s ?? 0).toFixed(1)}s · depth ${num(coverage?.crawl_depth_reached)} · ${num(coverage?.pages_selected)}/${num(coverage?.pages_discovered)} selected/discovered`} />
             <Stat label="Sections" value={num(coverage?.sections)} note={`${num(coverage?.facts)} facts extracted`} />
             <Stat label="Run usage" value={`${num(coverage?.llm_calls)} AI calls`} note={`${coverage?.providers_attempted?.length ? `Providers tried: ${coverage.providers_attempted.join(' → ')} · ` : ''}${coverage?.estimated_tokens ? `~${num(coverage.estimated_tokens)} estimated tokens` : coverage?.llm_calls ? 'token estimate unavailable' : '0 estimated tokens'} · ${num(coverage?.characters)} evidence chars`} />
           </section>

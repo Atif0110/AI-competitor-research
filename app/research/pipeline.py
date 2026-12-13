@@ -175,9 +175,11 @@ class DeepResearchPipeline:
             coverage_pages = 0
             coverage_failed = 0
             total_chars = 0
+            extraction_duration = 0.0
+            processed_urls = set()
             ref_by_url: Dict[str, str] = {}
 
-            def handle_page(document: PageDocument) -> None:
+            def _handle_page(document: PageDocument) -> None:
                 nonlocal coverage_pages, coverage_failed, total_chars
                 ref = ref_by_url.get(document.url) or next_ref()
                 ref_by_url[document.url] = ref
@@ -198,6 +200,7 @@ class DeepResearchPipeline:
                     self._store_reviews(document)
 
                 coverage_pages += 1
+                processed_urls.add(document.url)
                 self._progress(
                     "page_processed",
                     run_id=run_id,
@@ -210,6 +213,19 @@ class DeepResearchPipeline:
                     pages=coverage_pages,
                 )
 
+            def handle_page(document: PageDocument) -> None:
+                nonlocal extraction_duration
+                extraction_started = time.monotonic()
+                try:
+                    _handle_page(document)
+                finally:
+                    extraction_duration += time.monotonic() - extraction_started
+
+            def crawl_progress(event: dict) -> None:
+                kind = event.get("event", "crawl_progress")
+                details = {key: value for key, value in event.items() if key != "event"}
+                self._progress(kind, run_id=run_id, **details)
+
             self._progress(
                 "crawl_started",
                 run_id=run_id,
@@ -218,25 +234,38 @@ class DeepResearchPipeline:
                 max_depth=budget.max_depth,
             )
 
-            outcome = crawler.crawl(seed_urls, plan, on_page=handle_page)
+            outcome = crawler.crawl(
+                seed_urls,
+                plan,
+                on_page=handle_page,
+                on_progress=crawl_progress,
+            )
+            coverage_pages = len(outcome.fetched)
             coverage_failed = len(outcome.failed)
             errors.extend(outcome.errors)
             for document in outcome.pages:
-                if document.usable:
+                if document.usable and document.url in processed_urls:
                     continue  # already persisted by handle_page
                 if not document.source_ref:
-                    # Failed/skipped pages never reach handle_page, but the
-                    # report still needs a citable reference for them.
+                    # A callback failure must not discard a successfully
+                    # fetched page; failed/skipped pages are citable too.
                     document.source_ref = next_ref()
                 self.documents.save_page(run_id, document)
 
             result.coverage = ResearchCoverage(
                 pages_discovered=outcome.frontier_seen,
+                pages_selected=outcome.pages_selected,
                 pages_fetched=coverage_pages,
                 pages_failed=coverage_failed,
                 pages_skipped=len(
                     [p for p in outcome.pages if p.status == "skipped"]
                 ),
+                pages_in_flight=outcome.pages_in_flight,
+                crawl_depth_reached=outcome.max_depth_reached,
+                crawl_concurrency_peak=outcome.max_in_flight,
+                crawl_duration_s=round(outcome.crawl_duration_s, 3),
+                fetch_duration_s=round(outcome.fetch_duration_s, 3),
+                extraction_duration_s=round(extraction_duration, 3),
                 external_sources=outcome.external_used,
                 search_queries=(len(plan.search_queries) if request.use_search and search.available else 0),
                 sections=len(result.sections),
@@ -251,7 +280,11 @@ class DeepResearchPipeline:
             result.citations = self.documents.citations_for_run(run_id)
             result.pages = self.documents.pages_for_run(run_id)
 
+            synthesis_started = time.monotonic()
             synthesis = synthesize(result, client=self.llm)
+            result.coverage.synthesis_duration_s = round(
+                time.monotonic() - synthesis_started, 3
+            )
             result.findings = synthesis.findings
             result.gaps = synthesis.gaps
             result.report_markdown = synthesis.report_markdown
@@ -264,7 +297,9 @@ class DeepResearchPipeline:
             if coverage_pages == 0:
                 status = ResearchStatus.failed
                 errors.append("no pages could be fetched for this run")
-            elif self._is_incomplete(coverage_pages, coverage_failed, outcome.budget_exhausted):
+            elif outcome.errors or self._is_incomplete(
+                coverage_pages, coverage_failed, outcome.budget_exhausted
+            ):
                 status = ResearchStatus.partial
 
             result.status = status
