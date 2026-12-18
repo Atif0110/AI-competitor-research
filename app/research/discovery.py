@@ -108,7 +108,7 @@ def wikipedia(query, limit):
             continue
         url = "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
         yield PageDocument(url=url, final_url=url, title=title, text=body,
-                           markdown="## Wikipedia introduction\\n\\n" + body, origin="encyclopedia",
+                           markdown="## Wikipedia introduction\n\n" + body, origin="encyclopedia",
                            scraper="MediaWiki", content_hash=content_hash(body))
 
 
@@ -181,8 +181,38 @@ def discover(plan: ResearchPlan, backend, scope: str, limit: int) -> Discovery:
             host = urlparse(url).hostname
             (later if host in hosts else out.urls).append(url)
             hosts.add(host)
-    if not out.urls and intros:
-        out.notices.append("Web search returned no links. Using Wikipedia for background.")
+    if not out.urls and backend.name == "duckduckgo" and not plan.seed_urls:
+        # Keep a blocked search endpoint from turning an academic question
+        # into a report based entirely on encyclopedia introductions.
+        query_words = terms(compact)
+        papers = []
+        if len(query_words) >= 2 and not query_words & {"pricing", "plans", "prices", "subscription"}:
+            titles = set()
+            for doc in attempt("Crossref", crossref, compact, min(20, limit * 3)):
+                title = doc.title.casefold()
+                if title in titles or len(terms(title) & query_words) < 2:
+                    continue
+                if len(terms(doc.text) & query_words) < max(2, (2 * len(query_words) + 2) // 3):
+                    continue
+                titles.add(title)
+                papers.append(doc)
+            papers.sort(key=lambda doc: (
+                len(terms(doc.title + " " + doc.text) & query_words),
+                len(terms(doc.title) & query_words),
+            ), reverse=True)
+        if papers:
+            out.notices.append("Web search returned no links. Matched journal abstracts from Crossref instead.")
+        elif intros:
+            out.notices.append("Web search returned no links. Using Wikipedia for background.")
+        # Keep the strongest background source, then prefer independent papers.
+        choices = papers[:1] + intros[:1] + papers[1:] + intros[1:]
+        for doc in choices:
+            if doc.url not in out.prefetched:
+                out.prefetched[doc.url] = doc
+                out.urls.append(doc.url)
+            if len(out.urls) == limit:
+                break
+        return out
     if out.urls and intros and limit >= 2 and not any(d.url in out.urls for d in intros):
         top = intros[0]
         if len(terms(compact) & terms(top.title)) >= min(2, len(terms(compact))) and terms(compact):

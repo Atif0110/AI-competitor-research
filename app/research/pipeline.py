@@ -310,7 +310,9 @@ class DeepResearchPipeline:
             elif (
                 outcome.errors or not result.sections or not result.findings
                 or coverage_failed >= coverage_pages
-                or all(p.origin == "encyclopedia" for p in outcome.fetched)
+                or (request.search_scope == "web" and all(
+                    p.origin in {"abstract", "encyclopedia"} for p in outcome.fetched
+                ))
                 or self._is_incomplete(coverage_pages, coverage_failed, outcome.budget_exhausted)
             ):
                 status = ResearchStatus.partial

@@ -6,7 +6,7 @@ Folio reads public sources, ranks passages against a question and links findings
 
 | Choose | How it gathers evidence |
 | --- | --- |
-| Web | Searches DuckDuckGo, prioritizes different hosts and checks Wikipedia for background. A Wikipedia-only answer is marked partial. |
+| Web | Searches DuckDuckGo, prioritizes different hosts and checks Wikipedia for background. If web search returns no links, Folio also checks Crossref for relevant journal abstracts and labels the result partial. |
 | Papers | Searches [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) journal abstracts and [arXiv](https://info.arxiv.org/help/api/user-manual.html) preprints concurrently. Records without abstracts are skipped. |
 | Links | Reads public pages or text PDFs. Additional discovery is off by default. Scans need OCR and long documents are subject to the character budget. |
 | Compare | Groups excerpts by named subject. Missing matches appear as gaps. |

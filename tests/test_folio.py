@@ -126,3 +126,21 @@ def test_crossref_rejects_title_only_hits_and_strips_jats(monkeypatch):
     monkeypatch.setattr(discovery, "_get", lambda *_a, **_kw: SimpleNamespace(json=lambda: data))
     docs = [d for d in discovery.crossref("heat", 2) if d]
     assert len(docs) == 1 and docs[0].text == paper().text
+
+
+def test_web_fallback_keeps_matching_research_and_respects_budget(monkeypatch):
+    backend = DuckDuckGoSearch()
+    monkeypatch.setattr(backend, "search", lambda *_: [])
+    irrelevant = paper().model_copy(update={"title": "Plant genetics", "url": "https://doi.org/10.1234/other"})
+    weak = paper().model_copy(update={"text": "Urban tree cover helps birds.", "url": "https://doi.org/10.1234/birds"})
+    intro = paper().model_copy(update={"origin": "encyclopedia", "url": "https://en.wikipedia.org/wiki/Heat"})
+    monkeypatch.setattr(discovery, "crossref", lambda *_: [irrelevant, weak, paper(), paper()])
+    monkeypatch.setattr(discovery, "wikipedia", lambda *_: [intro])
+    plan = ResearchPlan(objective="How does urban tree cover reduce heat in cities?")
+    out = discovery.discover(plan, backend, "web", 2)
+    assert out.urls == [paper().url, intro.url]
+    assert discovery.discover(plan, backend, "web", 4).urls == [paper().url, intro.url]
+    assert "Crossref" in out.attempts
+    assert discovery.discover(plan, backend, "web", 1).urls == [paper().url]
+    plan.seed_urls = ["https://example.org/"]
+    assert "Crossref" not in discovery.discover(plan, backend, "web", 1).attempts
