@@ -807,7 +807,7 @@ textarea {
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
 }
 
 .field {
@@ -1744,25 +1744,11 @@ select {
   }
 }
 
-/* ==================================================================
+/* Comparison progress */
 .pipeline-viz {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.pipeline-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.pipeline-header h3 {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
 }
 
 .pipeline-counts {
@@ -1771,12 +1757,9 @@ select {
   color: var(--text-4);
 }
 
-/* Stages sit in a row on desktop and scroll rather than wrap on narrow
-   screens, so the track never reflows mid-run. */
 .pipeline-track {
   display: flex;
   gap: 0;
-  overflow-x: auto;
   padding: 4px 0 8px;
   margin: 0;
   list-style: none;
@@ -1785,7 +1768,7 @@ select {
 .pipeline-stage {
   position: relative;
   flex: 1 1 0;
-  min-width: 108px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2526,7 +2509,7 @@ body {
 .panel { border-radius: 4px; background: #e9ebee; box-shadow: none; }
 .panel:hover { border-color: #c5c7cb; box-shadow: none; transform: none; }
 .btn-ghost { border-color: #c5c7cb; border-radius: 999px; background: transparent; color: #474743; box-shadow: none; }
-.btn-ghost:hover { border-color: #a4a6aa; background: #e2e4e8; color: white; }
+.btn-ghost:hover { border-color: #a4a6aa; background: #e2e4e8; color: #153f38; }
 .btn-primary { background: #1a1a17; color: #ebecee; box-shadow: none; }
 .btn-primary:hover:not(:disabled) { background: white; box-shadow: 0 8px 24px rgba(255,255,255,.08); }
 .history-row, .archive-row { border-radius: 2px; }
@@ -2562,8 +2545,8 @@ body {
 .content { width: min(100%, 1400px); gap: clamp(34px, 4vw, 56px); }
 .masthead { margin-top: 43px; }
 .masthead h1 { font-size: clamp(38px, 4.6vw, 61px); }
-.split { grid-template-columns: minmax(300px, .82fr) minmax(420px, 1.18fr); gap: clamp(30px, 4vw, 60px); }
-.split > .panel { border: 0; border-top: 1px solid #c9cbcf; border-radius: 0; background: transparent; padding: 24px 0; }
+.split { grid-template-columns: repeat(2, minmax(0,1fr)); gap: clamp(18px, 2vw, 28px); }
+.split > .panel { padding: clamp(18px, 2.1vw, 28px); overflow-wrap: anywhere; }
 .field { gap: 8px; }
 .field > span { color: #4d4c47; font-size: 11px; letter-spacing: .01em; }
 .field small { color: #86888c; font-size: 10px; line-height: 1.55; }

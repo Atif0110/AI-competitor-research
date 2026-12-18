@@ -173,6 +173,104 @@ def exercise(page, url):
     assert not errors, errors
 
 
+def check_company_layout(page):
+    # Check bounds inside the cards too. Hiding page overflow must not mask regressions.
+    for width in (320, 360, 390, 430, 600, 768, 900, 901, 980, 1024, 1280, 1440):
+        page.set_viewport_size({"width": width, "height": 840})
+        errors = page.evaluate("""() => {
+          const issues = [];
+          const root = document.documentElement;
+          if (root.scrollWidth > innerWidth) issues.push('horizontal page overflow');
+          const cards = [...document.querySelectorAll('.company-grid > .panel')];
+          const overlap = (a,b) => Math.min(a.right,b.right)-Math.max(a.left,b.left) > 1 &&
+                                  Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top) > 1;
+          const [a, b] = cards.map(card => card.getBoundingClientRect());
+          if (overlap(a, b)) issues.push('overlapping cards');
+          if (innerWidth <= 900 && Math.abs(a.left-b.left) > 1) issues.push('cards did not stack');
+          for (const card of cards) {
+            const bounds = card.getBoundingClientRect();
+            if (card.scrollWidth > card.clientWidth + 1) issues.push('overflow inside ' + card.className);
+            const fields = [...card.querySelectorAll('input,button,summary,.stage-label')];
+            const boxes = [];
+            for (const el of fields) {
+              const rect = el.getBoundingClientRect();
+              if (!rect.width) continue;
+              if (rect.left < bounds.left + 12 || rect.right > bounds.right - 12)
+                issues.push('missing gutter on ' + el.outerHTML.slice(0, 70));
+              if (boxes.some(other => overlap(rect, other))) issues.push('overlap on ' + el.outerHTML.slice(0,70));
+              boxes.push(rect);
+            }
+          }
+          return issues;
+        }""")
+        assert not errors, (width, errors)
+
+
+def exercise_company(page, url):
+    posted, errors, reads = [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    deep = dict(HEALTH["deep_research"], private_accounts=True, background_jobs=True)
+    page.route("**/health", lambda route: route.fulfill(json=dict(HEALTH, deep_research=deep)))
+    long_url = "https://example.org/catalog/" + "item" * 120
+    job = dict(job_id="job123", target={"company": "Acme " + "X"*90}, status="running",
+               events=[{"event": "discovery_complete"}, {"event": "scrape_fetch_completed", "url": long_url},
+                       {"event": "extraction_started", "url": long_url, "company": "X"*120}])
+    job["current_event"] = job["events"][-1]
+
+    def research(route):
+        if route.request.method == "POST":
+            posted.append(route.request.post_data_json)
+            route.fulfill(json={"job_id": job["job_id"]})
+        else:
+            reads.append(job["status"])
+            route.fulfill(json=job)
+
+    page.route("**/research/jobs**", research)
+    page.goto(url + "#run")
+    expect(page.locator(".run-preview")).to_be_visible()
+    page.evaluate("document.fonts.ready")
+    check_company_layout(page)
+    page.get_by_label("Company name", exact=True).fill("Acme")
+    page.get_by_placeholder("https://acme.com").fill("acme.com")
+    page.get_by_placeholder("Bose", exact=True).fill("Bose")
+    page.locator(".start-company").click()
+    expect(page.locator(".company-setup [role=alert]")).to_be_visible()
+    assert not posted
+    page.get_by_placeholder("https://bose.com").fill("bose.com")
+    page.locator(".add-rival").click()
+    page.locator(".rival-row").last.locator("input").first.fill("Test competitor")
+    expect(page.locator(".run-preview")).to_contain_text("Bose, Test competitor")
+    page.get_by_role("button", name="IN", exact=True).click()
+    page.get_by_role("button", name="UK", exact=True).click()
+    expect(page.get_by_role("button", name="EU", exact=True)).to_be_disabled()
+    check_company_layout(page)
+    page.get_by_label("Remove competitor 2").click()
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.locator(".start-company").evaluate("(button) => {button.click();button.click()}")
+    expect(page.locator(".pipeline-stage[aria-current=step]")).to_have_text("3Extraction")
+    expect(page.locator("#status-title")).to_be_in_viewport()
+    expect(page.locator(".start-company")).to_be_disabled()
+    assert len(posted) == 1 and posted[0]["regions"] == ["US", "IN", "UK"]
+    assert posted[0]["competitors"] == [{"name": "Bose", "website": "https://bose.com/"}]
+    page.locator(".recent-events summary").click()
+    check_company_layout(page)
+    job.update(status="completed", result={"offers_captured": 0, "duration_s": 12,
+        "metrics": {"urls_succeeded": 3, "urls_failed": 1, "errors": [long_url]}})
+    expect(page.locator(".run-actions")).to_be_visible(timeout=8000)
+    expect(page.locator(".run-status")).to_contain_text("No priced offers")
+    expect(page.locator(".start-company")).to_be_enabled()
+    check_company_layout(page)
+    page.locator(".dismiss-run").click()
+    expect(page.locator(".run-preview")).to_be_visible()
+    job.update(status="failed", error="Could not read " + long_url)
+    page.locator(".start-company").click()
+    expect(page.locator(".run-status .error-text")).to_contain_text("Could not read")
+    check_company_layout(page)
+    assert len(posted) == 2 and reads[-1] == "failed"
+    assert not errors, errors
+
+
+
 if __name__ == "__main__":
     if not (DIST / "index.html").exists():
         raise SystemExit("Run npm --prefix frontend run build first.")
@@ -182,6 +280,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
         try:
             exercise(browser.new_page(), f"http://127.0.0.1:{server.server_port}/")
+            exercise_company(browser.new_page(reduced_motion="reduce"), f"http://127.0.0.1:{server.server_port}/")
             print("Folio frontend checks passed.")
         finally:
             browser.close()
