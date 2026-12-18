@@ -1,6 +1,8 @@
 # Folio
 
-[Folio](https://ai-competitor-research-web.onrender.com/) · [Sample brief](https://ai-competitor-research-web.onrender.com/#example) · [Research workspace](https://ai-competitor-research-web.onrender.com/#research)
+[Try Folio](https://ai-competitor-research-web.onrender.com/) · [Trello vs Asana](https://ai-competitor-research-web.onrender.com/#pricing) · [Request a competitor brief](https://ai-competitor-research-web.onrender.com/#services)
+
+**Planning a pricing change or a product launch?** [Mohd Atif](https://atif0110.github.io/Portfolio/#contact) offers custom competitor research. Send your site, two competing products and the decision you’re weighing to discuss scope and pricing. Keep project details out of the public workspace.
 
 Folio reads public sources, ranks passages against a question and links findings to the original pages. Research and follow-up chat default to zero model calls, even when model keys exist on the server. The workspace is shared. Use public information only.
 
@@ -11,7 +13,9 @@ Folio reads public sources, ranks passages against a question and links findings
 | Links | Reads public pages or text PDFs. Additional discovery is off by default. Scans need OCR and long documents are subject to the character budget. |
 | Compare | Groups excerpts by named subject. Missing matches appear as gaps. |
 
-The home page includes a hand-written example with two published studies. It works without the API. Select a mode to open a draft. Research begins only when you submit it.
+Research runs directly on the home page. The example [team size calculator](https://ai-competitor-research-web.onrender.com/#pricing) and [two-study brief](https://ai-competitor-research-web.onrender.com/#example) work even if the API is down. Both examples are editorial. They can prefill a draft, and research starts only when you submit it.
+
+The production build renders the public landing page to HTML. Saved research and user input stay out of this static build. When hosting a fork, update the canonical URL, social metadata, contact links and preview in the frontend.
 
 Open an inline citation to read the original, or use Sources to search passages saved with the brief. History reopens prior work. Copy link points to a saved brief while it remains on the server. To keep a permanent copy use Save .md or Print / PDF. Printed briefs include source addresses.
 

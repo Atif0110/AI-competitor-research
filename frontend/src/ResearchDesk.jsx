@@ -14,24 +14,8 @@ const PROMPTS = [
 
 const SourceContext = React.createContext({});
 
-function PaperFan() {
-  return (
-    <svg className="paper-fan" viewBox="0 0 172 82" aria-hidden="true">
-      <circle cx="86" cy="34" r="24" fill="#e8804b" />
-      {[1, -1].map((side) => (
-        <g key={side} transform={`translate(86,76) scale(${side},1)`}>
-          {Array.from({length: 13}, (_, i) => (
-            <path key={i} d={`M0 0 Q${25 - i * 1.9} ${-12 - i * 3} ${76 - i * 4.7} ${-9 - i * 4.8} L${75 - i * 4.7} ${-5 - i * 4.8} Q${25 - i * 1.9} ${-9 - i * 3} 0 0Z`}
-              fill={i < 4 ? '#13574f' : '#f8f8f4'} stroke="#13574f" strokeWidth="1.15" />
-          ))}
-        </g>
-      ))}
-    </svg>
-  );
-}
-
-function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, notify, health }) {
-  const [question, setQuestion] = useState(exampleQuestion ? PROMPTS[0][1] : '');
+function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResult, notify, health }) {
+  const [question, setQuestion] = useState('');
   const [directLinks, setDirectLinks] = useState('');
   const [extraLinks, setExtraLinks] = useState('');
   const [links, setLinks] = mode === 'url' ? [directLinks, setDirectLinks] : [extraLinks, setExtraLinks];
@@ -49,6 +33,18 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, noti
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  useEffect(() => {
+    if (!exampleQuestion) return;
+    const plans = exampleQuestion === 'plans';
+    setQuestion(plans ? 'Does the free plan cover a team of ' + people + '? Check user and project limits.' : PROMPTS[0][1]);
+    setSubject(plans ? 'Trello' : '');
+    setOthers(plans ? 'Asana' : '');
+    setExtraLinks(plans ? 'https://trello.com/pricing\nhttps://asana.com/pricing' : '');
+    setPages(4);
+    setSummary(false);
+    setOptions(false);
+  }, [exampleQuestion, people]);
+
   const max = health?.deep_research?.max_pages || 4;
   const ready = health?.status === 'ok' && Boolean(health.deep_research?.search_scopes?.includes('papers'));
   const search = health?.deep_research?.search !== false;
@@ -70,7 +66,8 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, noti
     setSummary(false);
     setSubject(id === 'compare' ? 'Notion' : '');
     setOthers(id === 'compare' ? 'Coda' : '');
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
+    document.getElementById('desk')?.scrollIntoView({ block: 'nearest' });
   }
 
   async function submit(event) {
@@ -121,12 +118,7 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, noti
   }
 
   return (
-    <section className="desk">
-      <div className="desk-title">
-        <PaperFan />
-        <h1>What are you <em>researching?</em></h1>
-        <p>Search the web, read papers and trace each finding to its source.</p>
-      </div>
+    <section className="desk" id="desk" aria-label="Start research">
       <form onSubmit={submit} className="composer">
         <fieldset disabled={busy}>
           <div className="modes" role="group" aria-label="Research mode">
@@ -141,7 +133,7 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, noti
             <input required aria-label="Alternatives" maxLength={600} placeholder="Compare with Coda, Obsidian…" value={others} onChange={e => setOthers(e.target.value)} />
           </div>}
           {mode === 'url' && <textarea required rows={2} aria-label="Links to read" placeholder="Paste one public website or PDF link per line" value={links} onChange={e => setLinks(e.target.value)} />}
-          <textarea className="ask" ref={input} rows={mode === 'topic' || mode === 'papers' ? 3 : 2}
+          <textarea className="ask" ref={input} rows={2}
             aria-label="Research question" value={question} maxLength={1000}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -186,9 +178,9 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, noti
       {!busy && <section className="inspiration">
         <h2>Try a question</h2>
         {PROMPTS.map(([id, text]) => {
-          const [, name, icon] = MODES.find(([key]) => key === id);
+          const [, , icon] = MODES.find(([key]) => key === id);
           return <button key={id} onClick={() => example(id, text)}>
-            <Icon name={icon} size={17}/><span>{text}</span><small>{name}</small><Icon name="arrow" size={15}/>
+            <Icon name={icon} size={17}/><span>{text}</span><Icon name="arrow" size={15}/>
           </button>;
         })}
       </section>}

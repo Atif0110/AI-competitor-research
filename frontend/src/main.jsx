@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, hydrateRoot } from 'react-dom/client';
 import '@fontsource/instrument-serif/latin.css';
 import '@fontsource/instrument-serif/latin-italic.css';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
-import Home from './Home';
+import Home, { Wordmark } from './Home';
 import Sources from './Sources';
 import './desk.css';
 import { ResearchDesk, SourceContext } from './ResearchDesk';
@@ -240,20 +240,24 @@ const desks = new Map([['research', 'topic'], ['papers', 'papers'], ['links', 'u
 const sections = ['history', 'chat', 'run', 'monitors', 'signals', 'evidence', 'reports'];
 
 function readRoute() {
-  const path = window.location.hash.slice(1);
+  const path = import.meta.env.SSR ? '' : window.location.hash.slice(1);
   if (/^report\/[\w-]{1,80}$/.test(path)) return { page: 'deep', report: path.slice(7) };
   const chat = path.match(/^chat\/([\w-]{1,80})(?:\/([\w-]{1,80}))?$/);
   if (chat) return { page: 'chat', run: chat[1] === 'latest' ? null : chat[1], session: chat[2] };
-  if (desks.has(path)) return { page: 'deep', mode: desks.get(path) };
-  if (path === 'research/trees') return { page: 'deep', mode: 'topic', example: true };
+  if (desks.has(path)) return { page: 'home', mode: desks.get(path), anchor: 'desk' };
+  if (path === 'research/trees') return { page: 'home', mode: 'topic', anchor: 'desk', example: 'trees' };
+  const preset = path.match(/^compare\/plans(?:\/([1-9]|1[0-5]))?$/);
+  if (preset) return { page: 'home', mode: 'compare', anchor: 'desk', example: 'plans', people: Number(preset[1] || 5) };
   if (sections.includes(path)) return { page: path };
-  return { page: 'home', anchor: ['how', 'example'].includes(path) ? path : null };
+  return { page: 'home', anchor: ['how', 'example', 'services', 'pricing'].includes(path) ? path : null };
 }
 
-function App() {
+export function App() {
   const [route, setRoute] = useState(readRoute);
   const { page, report, anchor } = route;
   const [draft, setDraft] = useState(0);
+  const [deskMode, setDeskMode] = useState(route.mode || 'topic');
+  const drawer = useRef(null);
   const [health, setHealth] = useState(null);
   const [toast, setToast] = useState('');
   const [runId, setRunId] = useState(null);
@@ -274,18 +278,41 @@ function App() {
       });
 
   useEffect(() => {
-    if (page !== 'home' && !health) loadHealth();
-  }, [page, health]);
+    loadHealth();
+  }, []);
+
+  useEffect(() => {
+    if (navOpen) {
+      drawer.current.showModal();
+      navSearchRef.current?.focus();
+    } else {
+      drawer.current.close();
+    }
+  }, [navOpen]);
 
   useEffect(() => {
     function sync() {
-      setRoute(readRoute());
+      const next = readRoute();
+      if (next.mode) setDeskMode(next.mode);
+      setRoute(next);
       setNavOpen(false);
       setNavFilter('');
       setLoadError('');
     }
+    function repeatAnchor(event) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a[href^="#"]');
+      if (link && link.hash === window.location.hash) {
+        event.preventDefault();
+        sync();
+      }
+    }
     window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
+    document.addEventListener('click', repeatAnchor);
+    return () => {
+      window.removeEventListener('hashchange', sync);
+      document.removeEventListener('click', repeatAnchor);
+    };
   }, []);
 
   useEffect(() => {
@@ -300,12 +327,11 @@ function App() {
   }, [report, result, attempt]);
 
   useEffect(() => {
-    if (page === 'home') return;
     const handleShortcut = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        if (window.matchMedia('(max-width: 760px)').matches) setNavOpen(true);
-        requestAnimationFrame(() => navSearchRef.current?.focus());
+        setNavOpen(true);
+        navSearchRef.current?.focus();
       }
       if (event.key === 'Escape') {
         setNavOpen(false);
@@ -315,7 +341,7 @@ function App() {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [page]);
+  }, []);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -352,32 +378,36 @@ function App() {
   const online = health?.status === 'ok';
   const configuredModels = Object.entries(health?.llm_models || {}).filter(([, model]) => model);
   const providerMissing = online && health?.mode === 'live' && !configuredModels.length;
-  const newStudy = () => {
+  function newStudy() {
+    setDeskMode('topic');
     setDraft(value => value + 1);
     navigate('deep');
-    setRoute(readRoute());
-    window.scrollTo(0, 0);
-  };
+  }
   const navGroups = [
-    { label: 'Workspace', items: [['deep', 'Research', 'compass'], ['history', 'History', 'layers'], ['chat', 'Research chat', 'chat']] },
+    { label: 'Workspace', items: [['home', 'Home', 'book'], ['deep', 'Research', 'compass'], ['history', 'History', 'layers'], ['chat', 'Research chat', 'chat']] },
     { label: 'Competitive intelligence', items: [['monitors', 'Competitor monitors', 'pulse'], ['run', 'Compare companies', 'target'], ['signals', 'Market signals', 'pulse']] },
     { label: 'Library', items: [['evidence', 'Evidence', 'doc'], ['reports', 'Reports', 'doc']] },
+    { label: 'Explore Folio', items: [['pricing', 'Pricing comparison', 'compare'], ['example', 'Sample brief', 'book'], ['how', 'How it works', 'layers'], ['services', 'Custom research', 'external']] },
   ];
   const normalizedNavFilter = navFilter.trim().toLowerCase();
   const pageTitle = report ? 'Research brief' : Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
   const navigate = (nextPage) => {
-    window.location.hash = nextPage === 'deep' ? 'research' : nextPage;
+    const destination = nextPage === 'deep' ? 'research' : nextPage;
+    if (window.location.hash === '#' + destination) setRoute(readRoute());
+    else window.location.hash = destination;
     setNavOpen(false);
     setNavFilter('');
   };
 
   useEffect(() => {
     document.title = page === 'home' ? 'Folio · Research with a paper trail' : pageTitle + ' · Folio';
-    if (anchor) document.getElementById(anchor)?.scrollIntoView();
-    else window.scrollTo(0, 0);
+    if (anchor) {
+      const section = document.getElementById(anchor);
+      section?.scrollIntoView({ block: 'start' });
+      if (anchor === 'desk') section?.querySelector('input:not([type]),textarea')?.focus({ preventScroll: true });
+    } else window.scrollTo(0, 0);
   }, [route, pageTitle, anchor]);
 
-  if (page === 'home') return <Home Icon={Icon} />;
 
   return (
     <div className={`workspace-shell${navOpen ? ' workspace-nav-open' : ''}`}>
@@ -385,7 +415,11 @@ function App() {
         Skip to content
       </a>
 
-      <aside className="workspace-sidebar" aria-label="Workspace navigation">
+      <dialog ref={drawer} className="folio-drawer" aria-label="Workspace navigation"
+        onClose={() => { setNavOpen(false); setNavFilter(''); }}
+        onClick={e => { if (e.target === e.currentTarget) setNavOpen(false); }}>
+      <aside className="workspace-sidebar">
+        <button className="close-menu" onClick={() => setNavOpen(false)} aria-label="Close navigation">×</button>
         <button className="site-brand" onClick={() => navigate('home')} aria-label="Folio home">
           <img src="/folio.svg" width="34" height="34" alt="" />
           <span className="site-brand-copy"><strong>Folio</strong></span>
@@ -393,7 +427,7 @@ function App() {
         <label className="workspace-search">
           <Icon name="search" size={16} />
           <input ref={navSearchRef} value={navFilter} onChange={(event) => setNavFilter(event.target.value)} onKeyDown={e => { if (e.key === 'Enter' && normalizedNavFilter) document.querySelector('.workspace-nav-item')?.click(); }} placeholder="Go to…" aria-label="Find a workspace section" />
-          <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
+          <kbd>Ctrl / ⌘ K</kbd>
         </label>
         <nav className="workspace-nav" aria-label="Main navigation">
           {navGroups.map((group) => {
@@ -417,18 +451,26 @@ function App() {
           <span className="workspace-local-note">{health?.public_workspace ? 'Shared workspace' : 'Evidence saved to your workspace'}</span>
         </div>
       </aside>
-      {navOpen && <button className="workspace-nav-scrim" onClick={() => setNavOpen(false)} aria-label="Close navigation" />}
+      </dialog>
 
+      <div className="global-bar"><header className="cover-bar">
+        <Wordmark/>
+        <nav aria-label="Main sections">
+          <a href="#research" aria-current={anchor === 'desk' ? 'location' : undefined}>Research</a>
+          <a href="#history" aria-current={page === 'history' ? 'page' : undefined}>History</a>
+          <a href="#pricing">Sample brief</a>
+        </nav>
+        <a className="open-desk" href="#services">Custom research <Icon name="arrow" size={17}/></a>
+        <button className="tool-drawer" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen(true)}>
+          <Icon name="menu" size={21}/><span>All tools</span>
+        </button>
+      </header></div>
       <main className="main" id="main" tabIndex={-1}>
-        <header className="workspace-topbar">
-          <button className="workspace-mobile-toggle" onClick={() => setNavOpen((open) => !open)} aria-label={navOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={navOpen}><Icon name="menu" /></button>
-          <div className="workspace-crumb"><a href="#home">Folio</a><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
-          <div className="workspace-topbar-actions">
-            <div className={`connection-pill${online ? ' is-online' : health?.status === 'error' ? ' is-offline' : ''}`} aria-live="polite" title={health?.llm_provider_chain?.length ? `AI route: ${health.active_llm_provider || 'not selected'} · ${health.active_llm_model || 'model unavailable'} · configured: ${configuredModels.map(([provider]) => provider).join(', ') || 'none'}` : undefined}><span className="connection-dot" /><span>{online ? 'Connected' : health?.status === 'error' ? 'Offline' : 'Connecting'}</span></div>
-            <button className="btn-primary site-new" onClick={newStudy} aria-label="New research"><Icon name="plus" size={15} /><span>New research</span></button>
-          </div>
-        </header>
-        <div className="content">
+        {page !== 'home' && <div className="workspace-topbar">
+          <div className="workspace-crumb"><a href="#home">Home</a><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
+          <button className="btn-primary site-new" onClick={newStudy} aria-label="New research"><Icon name="plus" size={15} /><span>New research</span></button>
+        </div>}
+        <div className={page === 'home' ? 'front-page' : 'content'}>
           {health?.status === 'error' && (
             <div className="banner" role="alert">
               <Icon name="alert" size={16} />
@@ -442,7 +484,7 @@ function App() {
             </div>
           )}
 
-          {online && health?.public_workspace && (page !== 'deep' || report) && (
+          {online && health?.public_workspace && page !== 'home' && (
             <div className="workspace-notice public-note" role="note">
               <Icon name="alert" size={16} />
               <div><strong>Public workspace.</strong> Anyone can see saved research and chats. Keep confidential information out.</div>
@@ -459,18 +501,20 @@ function App() {
           {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} onRetry={loadHealth} />}
           {page === 'history' && <ResearchHistory onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
           {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => navigate('evidence')} onAsk={askAboutRun} notify={setToast} />}
-          {page === 'deep' && !report && (
-            <ResearchDesk key={draft} api={api} Icon={Icon} health={health} notify={setToast}
-              mode={route.mode} exampleQuestion={route.example}
-              onMode={mode => {
-                const path = [...desks].find(([, value]) => value === mode)[0];
-                window.history.replaceState(null, '', '#' + path);
-                setRoute(readRoute());
-              }}
-              onResult={data => {
-                setDeepRun(data);
-                navigate('report/' + data.run_id);
-              }} />
+          {page === 'home' && (
+            <Home Icon={Icon}>
+              <ResearchDesk key={draft} api={api} Icon={Icon} health={health} notify={setToast}
+                mode={deskMode} exampleQuestion={route.example} people={route.people}
+                onMode={mode => {
+                  const path = [...desks].find(([, value]) => value === mode)[0];
+                  window.history.replaceState(null, '', '#' + path);
+                  setDeskMode(mode);
+                }}
+                onResult={data => {
+                  setDeepRun(data);
+                  navigate('report/' + data.run_id);
+                }} />
+            </Home>
           )}
           {report && (result
             ? <DeepResearch key={report} result={result} onChat={() => askAboutRun(report)} notify={setToast} />
@@ -983,6 +1027,11 @@ function Monitors({ health, onStart, onOpenRun, onRetry }) {
 /* ------------------------------------------------------------------ */
 /* durable run and conversation archive                                */
 /* ------------------------------------------------------------------ */
+function requireList(value) {
+  if (!Array.isArray(value)) throw new Error('History returned an unexpected response.');
+  return value;
+}
+
 function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
   const [tab, setTab] = useState('runs');
   const [runs, setRuns] = useState([]);
@@ -997,8 +1046,8 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
     setLoading(true);
     setError('');
     Promise.allSettled([
-      api('/research/runs?limit=500'),
-      api('/research/chats?limit=500'),
+      api('/research/runs?limit=500').then(requireList),
+      api('/research/chats?limit=500').then(requireList),
     ]).then(([runResult, chatResult]) => {
       if (!live) return;
       if (runResult.status === 'fulfilled') setRuns(runResult.value || []);
@@ -2186,4 +2235,8 @@ function Inline({ text }) {
   return parts;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+if (!import.meta.env.SSR) {
+  const root = document.getElementById('root');
+  if (root.hasChildNodes() && !window.location.hash) hydrateRoot(root, <App />);
+  else createRoot(root).render(<App />);
+}

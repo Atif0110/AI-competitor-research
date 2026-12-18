@@ -2,13 +2,6 @@ import React, { useState } from 'react';
 import Frontispiece from './Frontispiece';
 import './home.css';
 
-const entries = [
-  ['research', 'globe', 'Search the web', 'Explore a question across public sites.'],
-  ['papers', 'book', 'Find papers', 'Search abstracts on arXiv and Crossref.'],
-  ['links', 'link', 'Read links', 'Bring your own pages and PDFs.'],
-  ['compare', 'compare', 'Compare', 'Check products or companies side by side.'],
-];
-
 const studies = [
   {
     label: 'Air temperature',
@@ -52,43 +45,80 @@ function Sample({ Icon }) {
   );
 }
 
-function Wordmark() {
+export function Wordmark() {
   return <a href="#home" className="wordmark" aria-label="Folio home"><img src="/folio.svg" alt="" width="42" height="42"/>Folio</a>;
 }
 
-export default function Home({ Icon }) {
+function PricingBrief({ Icon }) {
+  const [people, setPeople] = useState(5);
+  const verdict = people <= 2 ? 'Both plans fit this team size.' :
+    people <= 10 ? 'Only Trello fits this team size for free.' :
+    'Neither free plan fits this team size.';
+  return (
+    <section className="pricing-brief" id="pricing" aria-labelledby="pricing-title">
+      <div>
+        <div className="folio-label">Competitor brief · 18 Dec 2026</div>
+        <h2 id="pricing-title">Trello or Asana <em>for free?</em></h2>
+        <p>How many people need to work together? Change the team size to see which free plan covers everyone.</p>
+        <label htmlFor="headcount">Team size <output htmlFor="headcount">{people} {people === 1 ? 'person' : 'people'}</output></label>
+        <input id="headcount" type="range" min="1" max="15" value={people} onChange={event => setPeople(Number(event.target.value))}/>
+        <p className="verdict" role="status">{verdict}</p>
+        <a className="try-brief" href={'#compare/plans/' + people}>Research this comparison <Icon name="arrow"/></a>
+      </div>
+      <div className="plan-grid">
+        {[
+          ['Trello Free', 10, 'collaborators per workspace', 'Up to 10 boards per workspace', 'https://trello.com/pricing'],
+          ['Asana Personal', 2, 'users', 'Unlimited projects and tasks', 'https://asana.com/pricing'],
+        ].map(([name, limit, unit, detail, url]) => (
+          <article key={name}>
+            <h3>{name}</h3>
+            <span className={people <= limit ? 'fits' : 'over'}>{people <= limit ? 'Fits' : 'Over limit'}</span>
+            <p><strong>{limit}</strong> {unit} · {detail}</p>
+            <a href={url} target="_blank" rel="noreferrer">Check {name.split(' ')[0]} pricing <Icon name="external" size={14}/></a>
+          </article>
+        ))}
+        <small>This example compares team size only. Check the linked plans for changes and feature limits.</small>
+      </div>
+    </section>
+  );
+}
+
+function ClientOffer({ Icon }) {
+  return (
+    <section className="client-offer" id="services" aria-labelledby="offer-title">
+      <div>
+        <div className="folio-label">Custom research for founders</div>
+        <h2 id="offer-title">What would make a customer choose <em>your product?</em></h2>
+        <p>I’m Mohd Atif, the builder of Folio. I can compare your competitors’ pricing, product features and positioning, then put the findings and sources in a brief for your team.</p>
+      </div>
+      <div>
+        <h3>Request a competitor brief</h3>
+        <p>Send me your website, two competitors and the decision you’re making. I’ll suggest a scope and quote before we start.</p>
+        <a className="start" href="https://atif0110.github.io/Portfolio/#contact" target="_blank" rel="noreferrer">Contact Atif <Icon name="external" size={17}/></a>
+        <a className="social" href="https://www.linkedin.com/in/mohd-atif01/" target="_blank" rel="noreferrer">LinkedIn <Icon name="external" size={15}/></a>
+      </div>
+    </section>
+  );
+}
+
+export default function Home({ Icon, children }) {
   return (
     <div className="home">
-      <header className="cover-bar">
-        <Wordmark/>
-        <nav aria-label="Explore Folio">
-          <a href="#how">How it works</a>
-          <a href="#example">Sample brief</a>
-          <a href="#history">History</a>
-        </nav>
-        <a className="open-desk" href="#research">Open workspace <Icon name="arrow" size={17}/></a>
-      </header>
-      <main>
         <section className="cover">
           <div className="cover-copy">
-            <div className="folio-label">Open research workspace</div>
+            <div className="folio-label">Web · Papers · Competitors</div>
             <h1>Research with<br/><em>a paper trail.</em></h1>
-            <p>Turn a question, a paper or a set of links into a research brief. Follow each finding back to the original source.</p>
+            <p>Compare products, read papers and turn public sources into a brief you can check.</p>
             <div className="cover-actions">
               <a className="start" href="#research">Start research <Icon name="arrow" size={19}/></a>
-              <a href="#example"><Icon name="book" size={19}/> View sample brief</a>
+              <a href="#pricing"><Icon name="book" size={19}/> See a sample brief</a>
             </div>
           </div>
           <Frontispiece/>
         </section>
-        <nav className="entry-points" aria-label="Research tools">
-          {entries.map(([path, icon, title, description]) => (
-            <a key={path} href={'#' + path}>
-              <Icon name={icon} size={25}/><Icon name="arrow" size={17}/>
-              <strong>{title}</strong><span>{description}</span>
-            </a>
-          ))}
-        </nav>
+        {children}
+        <PricingBrief Icon={Icon}/>
+        <ClientOffer Icon={Icon}/>
         <section id="how" className="walkthrough">
           <div className="folio-label">How it works</div>
           <h2>From question to <em>evidence.</em></h2>
@@ -99,11 +129,10 @@ export default function Home({ Icon }) {
           </ol>
         </section>
         <Sample Icon={Icon}/>
-      </main>
       <footer>
         <Wordmark/>
         <a href="https://github.com/Atif0110/AI-competitor-research" target="_blank" rel="noreferrer">GitHub <Icon name="external" size={15}/></a>
-        <a href="#research">Start research <Icon name="arrow" size={17}/></a>
+        <a href="#services">Custom research <Icon name="arrow" size={17}/></a>
       </footer>
     </div>
   );

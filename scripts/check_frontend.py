@@ -33,16 +33,42 @@ def exercise(page, url):
     def research(route):
         if route.request.method == "POST":
             submitted.append(route.request.post_data_json)
-        route.fulfill(json=REPORT)
+        if '/research/runs?' in route.request.url or '/research/chats?' in route.request.url:
+            route.fulfill(json=[])
+        else:
+            route.fulfill(json=REPORT)
 
     page.route("**/health", lambda route: route.fulfill(json=HEALTH))
     page.route("**/research/**", research)
     page.goto(url)
     expect(page.locator(".cover")).to_be_visible()
+    expect(page.locator(".submit-research")).to_be_enabled()
+    page.locator(".cover-actions a").first.click()
+    expect(page.locator(".ask")).to_be_focused()
+    page.locator(".ask").fill("Keep this draft")
     page.locator(".cover-actions a").last.click()
+    expect(page.locator("#pricing")).to_be_in_viewport()
+    page.locator("#headcount").press("Home")
+    expect(page.locator(".verdict")).to_contain_text("Both plans")
+    page.locator("#headcount").press("End")
+    expect(page.locator(".verdict")).to_contain_text("Neither")
+    page.locator(".open-desk").click()
+    expect(page.locator("#services")).to_be_in_viewport()
+    expect(page.locator("#services .start")).to_have_attribute(
+        "href", "https://atif0110.github.io/Portfolio/#contact"
+    )
+    expect(page.locator(".ask")).to_have_value("Keep this draft")
+    page.locator("#pricing .try-brief").click()
+    expect(page.locator(".ask")).to_have_value(
+        "Does the free plan cover a team of 15? Check user and project limits."
+    )
+    expect(page.get_by_label("Main subject")).to_have_value("Trello")
+    page.locator(".tool-drawer").click()
+    page.get_by_role("button", name="Sample brief", exact=True).click()
+    expect(page.locator("#example")).to_be_in_viewport()
     page.locator(".finding").last.click()
     expect(page.locator("#example h3")).to_have_text("Surface temperature")
-    page.locator(".try-brief").click()
+    page.locator("#example .try-brief").click()
     expect(page.locator(".ask")).to_have_value("How does urban tree cover reduce heat in cities?")
     assert not submitted
     page.go_back()
@@ -51,7 +77,7 @@ def exercise(page, url):
     for i, (mode, scope) in enumerate(
         [("topic", "web"), ("topic", "papers"), ("url", "web"), ("compare", "web")]
     ):
-        page.locator(".entry-points a").nth(i).click()
+        page.locator(".modes button").nth(i).click()
         expect(page.locator(".modes button").nth(i)).to_have_attribute("aria-pressed", "true")
         if mode == "url":
             page.get_by_label("Links to read").fill("https://example.org")
@@ -66,7 +92,15 @@ def exercise(page, url):
         assert (request["mode"], request["search_scope"]) == (mode, scope)
         assert request["use_llm"] is False
         page.locator(".workspace-crumb a").click()
+        expect(page.locator(".desk")).to_be_visible()
 
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.keyboard.press("Control+k")
+    page.get_by_label("Find a workspace section").fill("History")
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(url + "#history")
+    expect(page.get_by_text("No saved runs yet")).to_be_visible()
+    expect(page.locator(".folio-drawer")).not_to_be_visible()
     page.goto(url + "#report/test123")
     page.reload()
     expect(page.locator(".brief h1")).to_have_text("Test brief")
@@ -80,7 +114,10 @@ def exercise(page, url):
     page.emulate_media(media="screen")
     for width in (320, 390, 768, 1024, 1366):
         page.set_viewport_size({"width": width, "height": 850})
-        for path, selector in [("home", ".cover"), ("research", ".ask"), ("report/test123", ".brief")]:
+        for path, selector in [
+            ("home", ".cover"), ("research", ".ask"), ("pricing", "#pricing"),
+            ("services", "#services"), ("report/test123", ".brief"),
+        ]:
             page.goto(url + "#" + path)
             expect(page.locator(selector)).to_be_visible()
             page.evaluate("document.fonts.ready")
