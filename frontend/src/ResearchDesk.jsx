@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 const MODES = [
-  ['topic', 'Web', 'compass'],
-  ['papers', 'Papers', 'doc'],
-  ['url', 'Links', 'external'],
-  ['compare', 'Compare', 'layers'],
+  ['topic', 'Web', 'globe'],
+  ['papers', 'Papers', 'book'],
+  ['url', 'Links', 'link'],
+  ['compare', 'Compare', 'compare'],
 ];
 
 const PROMPTS = [
@@ -30,10 +30,11 @@ function PaperFan() {
   );
 }
 
-function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
-  const [mode, setMode] = useState('topic');
-  const [question, setQuestion] = useState('');
-  const [links, setLinks] = useState('');
+function ResearchDesk({ api, Icon, mode, exampleQuestion, onMode, onResult, notify, health }) {
+  const [question, setQuestion] = useState(exampleQuestion ? PROMPTS[0][1] : '');
+  const [directLinks, setDirectLinks] = useState('');
+  const [extraLinks, setExtraLinks] = useState('');
+  const [links, setLinks] = mode === 'url' ? [directLinks, setDirectLinks] : [extraLinks, setExtraLinks];
   const [subject, setSubject] = useState('');
   const [others, setOthers] = useState('');
   const [pages, setPages] = useState(4);
@@ -43,6 +44,11 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const input = useRef(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const max = health?.deep_research?.max_pages || 4;
   const ready = health?.status === 'ok' && Boolean(health.deep_research?.search_scopes?.includes('papers'));
   const search = health?.deep_research?.search !== false;
@@ -58,9 +64,10 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
   }, [busy]);
 
   function example(id, text) {
-    setMode(id);
+    onMode(id);
     setQuestion(text);
-    setLinks('');
+    setExtraLinks('');
+    setSummary(false);
     setSubject(id === 'compare' ? 'Notion' : '');
     setOthers(id === 'compare' ? 'Coda' : '');
     input.current?.focus();
@@ -75,8 +82,12 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
     const direct = mode === 'url';
     const ask = question.trim();
     const peers = others.split(',').map(s => s.trim()).filter(Boolean);
+    if (urls.some(url => !/^https?:\/\/[^\s]+$/i.test(url))) return notify('Use a full http or https address on each line.');
     if (direct && !urls.length) return notify('Add at least one public link.');
     if (!direct && !comparison && !ask) return notify('Enter a question or keywords.');
+    if (comparison && new Set([subject, ...peers].map(value => value.trim().toLowerCase())).size !== peers.length + 1) {
+      return notify('Use a different name for each item you want to compare.');
+    }
     if (comparison && (!subject.trim() || !peers.length || peers.length > 4)) return notify('Enter a subject and one to four alternatives.');
     const budget = Math.min(pages, max);
     if (urls.length > Math.min(10, budget)) return notify('Reduce the number of links or increase the page limit.');
@@ -100,8 +111,8 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
           use_llm: Boolean(summary && canSummarize),
         }),
       });
-      onResult(data);
-      requestAnimationFrame(() => document.getElementById('brief')?.scrollIntoView({block: 'start'}));
+      if (mounted.current) onResult(data);
+      else notify('Your research finished. Open History to read the brief.');
     } catch (error) {
       notify(error.message);
     } finally {
@@ -110,17 +121,17 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
   }
 
   return (
-    <section className={`desk ${result ? 'has-result' : ''}`}>
-      {!result && <div className="desk-title">
+    <section className="desk">
+      <div className="desk-title">
         <PaperFan />
         <h1>What are you <em>researching?</em></h1>
         <p>Search the web, read papers and trace each finding to its source.</p>
-      </div>}
+      </div>
       <form onSubmit={submit} className="composer">
         <fieldset disabled={busy}>
           <div className="modes" role="group" aria-label="Research mode">
             {MODES.map(([id, name, icon]) => (
-              <button type="button" key={id} aria-pressed={mode === id} onClick={() => setMode(id)}>
+              <button type="button" key={id} aria-pressed={mode === id} onClick={() => onMode(id)}>
                 <Icon name={icon} size={16} />{name}
               </button>
             ))}
@@ -156,7 +167,7 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
               Options
             </button>
             <span>{Math.min(pages,max)} {Math.min(pages,max) === 1 ? 'source' : 'sources'} max{links.trim() && mode !== 'url' ? ' · Links added' : ''}</span>
-            <button className="submit-research" type="submit">
+            <button className="submit-research" type="submit" disabled={!ready}>
               {busy ? `Reading · ${elapsed}s` : 'Research'} <Icon name="arrow" size={18} />
             </button>
           </div>
@@ -164,13 +175,15 @@ function ResearchDesk({ api, Icon, result, onResult, notify, health }) {
       </form>
       <div className="desk-meta" role="status">
         {busy ? 'Gathering sources and checking passages. Keep this page open.' :
-          health?.status === 'ok' && !ready ? 'The research API needs to finish updating. Refresh to check again.' :
+          !health ? 'Connecting to the research service…' :
+          !ready ? 'Research is unavailable. Check the connection and try again.' :
+          summary && canSummarize ? 'AI summary enabled. This uses the server’s model quota.' :
           mode === 'papers' ? 'Searches Crossref and arXiv abstracts. Use Links for full PDFs.' :
           mode === 'url' && !expand ? 'Only the links you provide will be read.' :
-          summary && canSummarize ? 'AI summary enabled' : 'Uses source excerpts without AI tokens.'}
+          'Uses source excerpts without AI tokens.'}
         {health?.public_workspace && <span>Public workspace. Only enter information you can share.</span>}
       </div>
-      {!result && !busy && <section className="inspiration">
+      {!busy && <section className="inspiration">
         <h2>Try a question</h2>
         {PROMPTS.map(([id, text]) => {
           const [, name, icon] = MODES.find(([key]) => key === id);

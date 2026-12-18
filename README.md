@@ -1,6 +1,6 @@
 # Folio
 
-[Open the research workspace](https://ai-competitor-research-web.onrender.com/)
+[Folio](https://ai-competitor-research-web.onrender.com/) · [Sample brief](https://ai-competitor-research-web.onrender.com/#example) · [Research workspace](https://ai-competitor-research-web.onrender.com/#research)
 
 Folio reads public sources, ranks passages against a question and links findings to the original pages. Research and follow-up chat default to zero model calls, even when model keys exist on the server. The workspace is shared. Use public information only.
 
@@ -11,7 +11,11 @@ Folio reads public sources, ranks passages against a question and links findings
 | Links | Reads public pages or text PDFs. Additional discovery is off by default. Scans need OCR and long documents are subject to the character budget. |
 | Compare | Groups excerpts by named subject. Missing matches appear as gaps. |
 
-Open a citation to check a passage, ask a follow-up against the saved evidence, or save the report as Markdown. The separate competitor monitors use structured product extraction. Without a model key that workflow uses demo offers. Choose Research → Compare for live keyless comparisons.
+The home page includes a hand-written example with two published studies. It works without the API. Select a mode to open a draft. Research begins only when you submit it.
+
+Open an inline citation to read the original, or use Sources to search passages saved with the brief. History reopens prior work. Copy link points to a saved brief while it remains on the server. To keep a permanent copy use Save .md or Print / PDF. Printed briefs include source addresses.
+
+The separate competitor monitors use structured product extraction. Without a model key that workflow uses demo offers. Choose Research → Compare for live keyless comparisons.
 
 ## Costs and limitations
 
@@ -100,6 +104,8 @@ python -m pytest -q
 npm --prefix frontend ci
 npm --prefix frontend run build
 ```
+
+After building, run `python -m playwright install chromium` once and `python scripts/check_frontend.py` to check the home page, mode selection, request defaults, saved briefs, source search and responsive layouts against local fixtures. Set `CHROMIUM_PATH` to use an existing Chromium binary.
 
 ## Configuration
 

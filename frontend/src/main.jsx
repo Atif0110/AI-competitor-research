@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@fontsource/instrument-serif/latin.css';
+import '@fontsource/instrument-serif/latin-italic.css';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
+import Home from './Home';
+import Sources from './Sources';
 import './desk.css';
 import { ResearchDesk, SourceContext } from './ResearchDesk';
 
@@ -140,6 +146,10 @@ function safeJson(value) {
 /* icons                                                               */
 /* ------------------------------------------------------------------ */
 const ICONS = {
+  globe: <><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12H21"/></>,
+  book: <path d="M12 6Q8 3 2 5V19Q8 17 12 20Q16 17 22 19V5Q16 3 12 6V20"/>,
+  link: <path d="M9 15l6-6m-5-2 3-3a5 5 0 0 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3"/>,
+  compare: <><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/></>,
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
   target: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></>,
   compass: <><circle cx="12" cy="12" r="8.5"/><path d="m15.4 8.6-2 4.8-4.8 2 2-4.8z"/></>,
@@ -179,19 +189,6 @@ function Icon({ name, size = 18 }) {
 /* ------------------------------------------------------------------ */
 /* small shared pieces                                                 */
 /* ------------------------------------------------------------------ */
-function Stat({ label, value, unit, note, tone = 'default' }) {
-  return (
-    <div className={`stat stat-${tone}`}>
-      <span className="stat-label">{label}</span>
-      <strong className="stat-value">
-        {value}
-        {unit && <em>{unit}</em>}
-      </strong>
-      {note && <small className="stat-note">{note}</small>}
-    </div>
-  );
-}
-
 function Masthead({ eyebrow, title, lede, actions }) {
   return (
     <header className="masthead">
@@ -239,15 +236,31 @@ function citeTone(ref) {
 /* ------------------------------------------------------------------ */
 /* app shell                                                           */
 /* ------------------------------------------------------------------ */
+const desks = new Map([['research', 'topic'], ['papers', 'papers'], ['links', 'url'], ['compare', 'compare']]);
+const sections = ['history', 'chat', 'run', 'monitors', 'signals', 'evidence', 'reports'];
+
+function readRoute() {
+  const path = window.location.hash.slice(1);
+  if (/^report\/[\w-]{1,80}$/.test(path)) return { page: 'deep', report: path.slice(7) };
+  const chat = path.match(/^chat\/([\w-]{1,80})(?:\/([\w-]{1,80}))?$/);
+  if (chat) return { page: 'chat', run: chat[1] === 'latest' ? null : chat[1], session: chat[2] };
+  if (desks.has(path)) return { page: 'deep', mode: desks.get(path) };
+  if (path === 'research/trees') return { page: 'deep', mode: 'topic', example: true };
+  if (sections.includes(path)) return { page: path };
+  return { page: 'home', anchor: ['how', 'example'].includes(path) ? path : null };
+}
+
 function App() {
-  const [page, setPage] = useState('deep');
+  const [route, setRoute] = useState(readRoute);
+  const { page, report, anchor } = route;
   const [draft, setDraft] = useState(0);
   const [health, setHealth] = useState(null);
   const [toast, setToast] = useState('');
   const [runId, setRunId] = useState(null);
-  const [chatRunId, setChatRunId] = useState(null);
-  const [chatSessionId, setChatSessionId] = useState(null);
   const [deepRun, setDeepRun] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const result = report && report === deepRun?.run_id ? deepRun : null;
   const [navOpen, setNavOpen] = useState(false);
   const [navFilter, setNavFilter] = useState('');
   const navSearchRef = useRef(null);
@@ -261,14 +274,38 @@ function App() {
       });
 
   useEffect(() => {
-    loadHealth();
+    if (page !== 'home' && !health) loadHealth();
+  }, [page, health]);
+
+  useEffect(() => {
+    function sync() {
+      setRoute(readRoute());
+      setNavOpen(false);
+      setNavFilter('');
+      setLoadError('');
+    }
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
   }, []);
 
   useEffect(() => {
+    if (!report || result) return;
+    let current = true;
+    setLoadError('');
+    api('/research/deep/runs/' + report).then(data => {
+      if (data?.run_id !== report) throw new Error('Unexpected report identifier.');
+      if (current) setDeepRun(data);
+    }).catch(error => { if (current) setLoadError(error.message); });
+    return () => { current = false; };
+  }, [report, result, attempt]);
+
+  useEffect(() => {
+    if (page === 'home') return;
     const handleShortcut = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        navSearchRef.current?.focus();
+        if (window.matchMedia('(max-width: 760px)').matches) setNavOpen(true);
+        requestAnimationFrame(() => navSearchRef.current?.focus());
       }
       if (event.key === 'Escape') {
         setNavOpen(false);
@@ -278,7 +315,7 @@ function App() {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -290,7 +327,7 @@ function App() {
     try {
       const result = await api('/research/jobs', { method: 'POST', body: JSON.stringify(target) });
       setRunId(result.job_id);
-      setPage('run');
+      navigate('run');
       setNavOpen(false);
       return true;
     } catch (error) {
@@ -299,32 +336,14 @@ function App() {
     }
   };
 
-  const openSavedRun = async (run) => {
-    if (run.kind === 'deep') {
-      try {
-        const saved = await api(`/research/deep/runs/${run.run_id}`);
-        setDeepRun(saved);
-        setPage('deep');
-      } catch (error) {
-        setToast(`Could not load saved run: ${error.message}`);
-      }
-      return;
-    }
+  const openSavedRun = (run) => {
+    if (run.kind === 'deep') return navigate('report/' + run.run_id);
     setRunId(run.run_id);
-    setPage('run');
+    navigate('run');
   };
 
-  const askAboutRun = (id) => {
-    setChatRunId(id);
-    setChatSessionId(null);
-    setPage('chat');
-  };
-
-  const openSavedChat = (chat) => {
-    setChatRunId(chat.run_id || null);
-    setChatSessionId(chat.session_id);
-    setPage('chat');
-  };
+  const askAboutRun = id => navigate('chat/' + id);
+  const openSavedChat = chat => navigate('chat/' + (chat.run_id || 'latest') + '/' + chat.session_id);
 
   const clearCurrentRun = () => {
     setRunId(null);
@@ -334,39 +353,47 @@ function App() {
   const configuredModels = Object.entries(health?.llm_models || {}).filter(([, model]) => model);
   const providerMissing = online && health?.mode === 'live' && !configuredModels.length;
   const newStudy = () => {
-    setDeepRun(null);
     setDraft(value => value + 1);
     navigate('deep');
+    setRoute(readRoute());
     window.scrollTo(0, 0);
   };
   const navGroups = [
-    { label: 'Workspace', items: [['deep', 'Research', 'compass'], ['history', 'History', 'layers'], ['chat', 'Research chat', 'chat'], ['dashboard', 'Overview', 'grid']] },
+    { label: 'Workspace', items: [['deep', 'Research', 'compass'], ['history', 'History', 'layers'], ['chat', 'Research chat', 'chat']] },
     { label: 'Competitive intelligence', items: [['monitors', 'Competitor monitors', 'pulse'], ['run', 'Compare companies', 'target'], ['signals', 'Market signals', 'pulse']] },
     { label: 'Library', items: [['evidence', 'Evidence', 'doc'], ['reports', 'Reports', 'doc']] },
   ];
   const normalizedNavFilter = navFilter.trim().toLowerCase();
-  const pageTitle = Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
+  const pageTitle = report ? 'Research brief' : Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
   const navigate = (nextPage) => {
-    setPage(nextPage);
+    window.location.hash = nextPage === 'deep' ? 'research' : nextPage;
     setNavOpen(false);
     setNavFilter('');
   };
 
+  useEffect(() => {
+    document.title = page === 'home' ? 'Folio · Research with a paper trail' : pageTitle + ' · Folio';
+    if (anchor) document.getElementById(anchor)?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [route, pageTitle, anchor]);
+
+  if (page === 'home') return <Home Icon={Icon} />;
+
   return (
     <div className={`workspace-shell${navOpen ? ' workspace-nav-open' : ''}`}>
-      <a className="skip" href="#main">
+      <a className="skip" href="#main" onClick={event => { event.preventDefault(); document.getElementById("main").focus(); }}>
         Skip to content
       </a>
 
       <aside className="workspace-sidebar" aria-label="Workspace navigation">
-        <button className="site-brand" onClick={newStudy} aria-label="Folio home">
+        <button className="site-brand" onClick={() => navigate('home')} aria-label="Folio home">
           <img src="/folio.svg" width="34" height="34" alt="" />
           <span className="site-brand-copy"><strong>Folio</strong></span>
         </button>
         <label className="workspace-search">
           <Icon name="search" size={16} />
-          <input ref={navSearchRef} value={navFilter} onChange={(event) => setNavFilter(event.target.value)} placeholder="Go to…" aria-label="Find a workspace section" />
-          <kbd>⌘K</kbd>
+          <input ref={navSearchRef} value={navFilter} onChange={(event) => setNavFilter(event.target.value)} onKeyDown={e => { if (e.key === 'Enter' && normalizedNavFilter) document.querySelector('.workspace-nav-item')?.click(); }} placeholder="Go to…" aria-label="Find a workspace section" />
+          <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
         </label>
         <nav className="workspace-nav" aria-label="Main navigation">
           {navGroups.map((group) => {
@@ -392,10 +419,10 @@ function App() {
       </aside>
       {navOpen && <button className="workspace-nav-scrim" onClick={() => setNavOpen(false)} aria-label="Close navigation" />}
 
-      <main className="main" id="main">
+      <main className="main" id="main" tabIndex={-1}>
         <header className="workspace-topbar">
           <button className="workspace-mobile-toggle" onClick={() => setNavOpen((open) => !open)} aria-label={navOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={navOpen}><Icon name="menu" /></button>
-          <div className="workspace-crumb"><span>Folio</span><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
+          <div className="workspace-crumb"><a href="#home">Folio</a><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
           <div className="workspace-topbar-actions">
             <div className={`connection-pill${online ? ' is-online' : health?.status === 'error' ? ' is-offline' : ''}`} aria-live="polite" title={health?.llm_provider_chain?.length ? `AI route: ${health.active_llm_provider || 'not selected'} · ${health.active_llm_model || 'model unavailable'} · configured: ${configuredModels.map(([provider]) => provider).join(', ') || 'none'}` : undefined}><span className="connection-dot" /><span>{online ? 'Connected' : health?.status === 'error' ? 'Offline' : 'Connecting'}</span></div>
             <button className="btn-primary site-new" onClick={newStudy} aria-label="New research"><Icon name="plus" size={15} /><span>New research</span></button>
@@ -415,37 +442,45 @@ function App() {
             </div>
           )}
 
-          {online && health?.public_workspace && page !== 'deep' && (
-            <div className="workspace-notice" role="note">
+          {online && health?.public_workspace && (page !== 'deep' || report) && (
+            <div className="workspace-notice public-note" role="note">
               <Icon name="alert" size={16} />
-              <div><strong>Shared public workspace</strong><p>Runs, reports, evidence and chat history can be seen by anyone using this app. Don’t enter confidential information.</p></div>
+              <div><strong>Public workspace.</strong> Anyone can see saved research and chats. Keep confidential information out.</div>
             </div>
           )}
 
-          {providerMissing && page !== 'deep' && (
+          {providerMissing && ['monitors','run'].includes(page) && (
             <div className="workspace-notice" role="status">
               <Icon name="key" size={16} />
               <div><strong>Research works without keys</strong><p>Use Research for real web sources, papers and comparisons. The separate competitor monitor uses demo offers until a model is configured.</p></div>
             </div>
           )}
 
-          {page === 'dashboard' && <Dashboard runId={runId} onNavigate={setPage} onOpenRun={openSavedRun} health={health} />}
           {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} onRetry={loadHealth} />}
           {page === 'history' && <ResearchHistory onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
-          {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => setPage('evidence')} onAsk={askAboutRun} notify={setToast} />}
-          {page === 'deep' && (
-            <DeepResearch
-              key={draft}
-              result={deepRun}
-              onResult={setDeepRun}
-              onChat={() => askAboutRun(deepRun?.run_id)}
-              notify={setToast}
-              health={health}
-            />
+          {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => navigate('evidence')} onAsk={askAboutRun} notify={setToast} />}
+          {page === 'deep' && !report && (
+            <ResearchDesk key={draft} api={api} Icon={Icon} health={health} notify={setToast}
+              mode={route.mode} exampleQuestion={route.example}
+              onMode={mode => {
+                const path = [...desks].find(([, value]) => value === mode)[0];
+                window.history.replaceState(null, '', '#' + path);
+                setRoute(readRoute());
+              }}
+              onResult={data => {
+                setDeepRun(data);
+                navigate('report/' + data.run_id);
+              }} />
+          )}
+          {report && (result
+            ? <DeepResearch key={report} result={result} onChat={() => askAboutRun(report)} notify={setToast} />
+            : loadError
+              ? <LoadError title="This brief could not be opened" message={loadError} onRetry={() => setAttempt(count => count + 1)} />
+              : <p className="archive-loading" role="status">Opening the saved brief…</p>
           )}
           {page === 'evidence' && <Evidence runId={runId} notify={setToast} />}
           {page === 'signals' && <Signals runId={runId} />}
-          {page === 'chat' && <ResearchChat runId={chatRunId || deepRun?.run_id || null} sessionId={chatSessionId} notify={setToast} />}
+          {page === 'chat' && <ResearchChat runId={route.run} sessionId={route.session} notify={setToast} />}
           {page === 'reports' && <Reports />}
         </div>
       </main>
@@ -461,146 +496,6 @@ function App() {
       )}
 
     </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* overview                                                            */
-/* ------------------------------------------------------------------ */
-function Dashboard({ runId, onNavigate, onOpenRun, health }) {
-  const [history, setHistory] = useState([]);
-  const [historyError, setHistoryError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  useEffect(() => {
-    let current = true;
-    setLoading(true);
-    setHistoryError('');
-    api('/research/runs?limit=100').then((historyResult) => {
-      if (!current) return;
-      if (Array.isArray(historyResult)) {
-        setHistory(historyResult);
-      } else {
-        setHistory([]);
-        setHistoryError('The API did not return saved runs.');
-      }
-    }).catch((error) => {
-      if (current) {
-        setHistory([]);
-        setHistoryError(error.message || 'The API did not return saved runs.');
-      }
-    }).finally(() => {
-      if (current) setLoading(false);
-    });
-    return () => { current = false; };
-  }, [runId, refreshKey]);
-
-  const offers = health?.offers;
-  const sourcePages = history.reduce((total, run) => {
-    const runStats = run.kind === 'deep' ? run.coverage : run.metrics;
-    return total + Number(run.kind === 'deep' ? runStats?.pages_fetched || 0 : runStats?.urls_succeeded || 0);
-  }, 0);
-  const latestRun = history[0];
-  const latestStats = latestRun?.kind === 'deep' ? latestRun.coverage : latestRun?.metrics;
-  const latestSources = latestRun?.kind === 'deep' ? latestStats?.pages_fetched : latestStats?.urls_succeeded;
-  const latestOffers = latestRun?.kind === 'competitive' ? latestRun.offers_captured : null;
-
-  return (
-    <>
-      <section className="landing-hero">
-        <div className="landing-copy">
-          <div className="landing-eyebrow"><span /> EVIDENCE-FIRST RESEARCH · ANY TOPIC</div>
-          <h1>Understand what<br />the evidence <em>says.</em></h1>
-          <p>Investigate a question, website, or published paper. Follow the source trail from captured evidence to cited findings, and see what remains unanswered.</p>
-          <div className="landing-actions">
-            <button className="btn-primary" onClick={() => onNavigate('deep')}>Start web research <Icon name="arrow" size={15} /></button>
-            <button className="editorial-link" onClick={() => onNavigate('run')}>Compare companies <Icon name="arrow" size={14} /></button>
-          </div>
-          <div className="landing-caption"><span className={`connection-dot${health?.status === 'ok' ? ' connection-dot-live' : ''}`} /> {health?.status === 'ok' ? `Research system online · ${health.active_llm_provider || 'AI route ready'}` : 'Connecting to research system'}</div>
-        </div>
-
-        <div className="landing-preview" aria-label="Preview of the research workspace">
-          <div className="preview-window">
-            <div className="preview-chrome">
-              <span className="preview-lights"><i /><i /><i /></span>
-              <span className="preview-address"><span className="site-brand-mark"><i /><i /><i /></span> folio / research desk</span>
-              <span className="preview-chrome-status"><i /> {latestRun ? pretty(latestRun.status) : 'READY'}</span>
-            </div>
-            <div className="preview-body">
-              <aside className="preview-index">
-                <span>RESEARCH DESK</span>
-                <strong>{latestRun ? latestRun.kind === 'deep' ? 'Deep research' : 'Competitive study' : 'New study'}</strong>
-                <div className="preview-index-rule" />
-                <small>THE EVIDENCE PATH</small>
-                <div className={`preview-step${latestRun && latestSources ? ' is-done' : ''}`}><i /><span>Source pages</span></div>
-                <div className={`preview-step${latestRun ? ' is-done' : ''}`}><i /><span>Claims & findings</span></div>
-                <div className={`preview-step${latestRun?.kind === 'deep' && latestRun.coverage?.facts ? ' is-done' : ''}`}><i /><span>Cited conclusions</span></div>
-              </aside>
-              <div className="preview-report">
-                <div className="preview-report-head">
-                  <div><small>{latestRun ? 'MOST RECENT STUDY' : 'YOUR RESEARCH WORKSPACE'}</small><h2>{latestRun?.title || 'A question, explored with evidence.'}</h2></div>
-                  {latestRun && <button className="preview-open" onClick={() => onOpenRun(latestRun)} aria-label="Open latest saved research"><Icon name="arrow" size={17} /></button>}
-                </div>
-                <div className="preview-coverage">
-                  <div className="coverage-heading"><span>Evidence coverage</span><small>{latestRun ? `${num(latestSources)} pages captured` : 'Your captured evidence, at a glance'}</small></div>
-                  <div className="coverage-metrics">
-                    <div><strong>{latestRun && latestSources != null ? num(latestSources) : '—'}</strong><small>Source pages captured</small></div>
-                    <div><strong>{latestRun?.kind === 'deep' ? num(latestRun.coverage?.facts) : latestOffers != null ? num(latestOffers) : '—'}</strong><small>{latestRun?.kind === 'deep' ? 'Evidence-backed facts' : 'Validated offers'}</small></div>
-                  </div>
-                </div>
-                <div className="preview-foot">
-                  <div><small>RESEARCH PATH</small><strong>{latestRun ? latestRun.kind === 'deep' ? 'Web research' : 'Company comparison' : 'Question · website · paper'}</strong></div>
-                  <div><small>COMPUTE</small><strong>{latestRun?.duration_s ? `${num(latestRun.duration_s)} sec` : 'Usage tracked per run'}</strong></div>
-                  <div><small>SOURCE TRAIL</small><strong>Open evidence at the claim</strong></div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div className="preview-caption"><span>BUILT AROUND THE EVIDENCE</span><span>DISCOVER → CAPTURE → VERIFY</span></div>
-        </div>
-      </section>
-
-      <section className="workspace-totals" aria-label="Research workspace totals">
-        <div className="totals-intro"><span>YOUR INTELLIGENCE FILE</span><small>{loading ? 'Updating workspace' : `${num(history.length)} saved studies`}</small></div>
-        <div className="total-item"><strong>{loading ? '—' : num(history.length)}</strong><span>Saved studies</span></div>
-        <div className="total-item"><strong>{loading ? '—' : num(sourcePages)}</strong><span>Source pages captured</span></div>
-        <div className="total-item"><strong>{health ? num(offers) : '—'}</strong><span>Structured offers</span></div>
-        <button className="totals-refresh" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading} aria-label="Refresh workspace totals"><Icon name="refresh" size={15} /></button>
-      </section>
-      <section className="research-paths">
-        <div className="section-heading"><div><span className="eyebrow">CHOOSE YOUR ENTRY POINT</span><h2>Start with the question you have.</h2></div></div>
-        <div className="path-grid">
-          <button className="path-card path-card-deep" onClick={() => onNavigate('deep')}>
-            <span className="path-symbol"><Icon name="compass" size={19} /></span><span className="path-arrow"><Icon name="arrow" size={16} /></span>
-            <small>WEB RESEARCH</small><strong>Investigate any<br />question or source.</strong><p>Research a topic, crawl a website, or analyze published papers with cited findings.</p>
-          </button>
-          <button className="path-card path-card-compare" onClick={() => onNavigate('run')}>
-            <span className="path-symbol"><Icon name="target" size={19} /></span><span className="path-arrow"><Icon name="arrow" size={16} /></span>
-            <small>COMPANY COMPARISON</small><strong>Compare organizations<br />and their offers.</strong><p>Track structured products, prices, regions, and reviews across named companies.</p>
-          </button>
-        </div>
-      </section>
-
-      <section className="recent-section" id="run-history">
-        <div className="section-heading recent-heading"><div><span className="eyebrow">CONTINUITY</span><h2>Recently researched</h2></div><button className="editorial-link" onClick={() => onNavigate('history')}>Open full history <Icon name="arrow" size={14} /></button></div>
-        {historyError ? <Empty title="Saved history could not be loaded" text={historyError} action="Retry history" onAction={() => setRefreshKey((key) => key + 1)} /> : loading ? (
-          <div className="recent-loading"><span className="archive-pulse" /> Loading saved research…</div>
-        ) : history.length ? (
-          <div className="recent-ledger">
-            {history.slice(0, 4).map((run, index) => {
-              const quality = run.kind === 'deep' ? run.coverage : run.metrics;
-              const sourceCount = run.kind === 'deep' ? quality?.pages_fetched : quality?.urls_succeeded;
-              return <button className="recent-ledger-row" key={`${run.kind}-${run.run_id}`} onClick={() => onOpenRun(run)}>
-                <span className="ledger-number">{String(index + 1).padStart(2, '0')}</span><span className="ledger-type">{run.kind === 'deep' ? 'DEEP' : 'COMPARE'}</span>
-                <strong>{run.title}</strong><span className="ledger-meta">{num(sourceCount)} sources · {num(run.duration_s)} sec</span>
-                <Badge tone={run.status === 'completed' ? 'good' : ['failed', 'interrupted'].includes(run.status) ? 'bad' : 'busy'}>{pretty(run.status)}</Badge><Icon name="arrow" size={15} />
-              </button>;
-            })}
-          </div>
-        ) : <div className="recent-empty"><span>No studies in the archive yet.</span><button className="editorial-link" onClick={() => onNavigate('deep')}>Start your first study <Icon name="arrow" size={14} /></button></div>}
-      </section>
-    </>
   );
 }
 
@@ -1125,7 +1020,7 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
     <>
       <Masthead
         eyebrow="Workspace archive"
-        title="Your research, kept together"
+        title="Research history"
         lede="Every saved run and conversation in one place. Reopen a run to inspect its evidence, or return to a chat and carry on where you left off."
         actions={<button className="btn-ghost" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading}><Icon name="refresh" size={14} /> Refresh archive</button>}
       />
@@ -1135,7 +1030,7 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
             <button role="tab" aria-selected={tab === 'runs'} className={tab === 'runs' ? 'is-active' : ''} onClick={() => setTab('runs')}>Research runs <span>{num(runs.length)}</span></button>
             <button role="tab" aria-selected={tab === 'chats'} className={tab === 'chats' ? 'is-active' : ''} onClick={() => setTab('chats')}>Conversations <span>{num(chats.length)}</span></button>
           </div>
-          <label className="archive-search"><Icon name="search" size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'runs' ? 'Find a company or run…' : 'Find a conversation…'} aria-label="Search history" /></label>
+          <label className="archive-search"><Icon name="search" size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'runs' ? 'Search research history…' : 'Find a conversation…'} aria-label="Search history" /></label>
         </div>
         {error ? <Empty title="History is temporarily unavailable" text={error} action="Try again" onAction={() => setRefreshKey((key) => key + 1)} /> : loading ? (
           <div className="archive-loading"><span className="archive-pulse" /> Loading your saved research…</div>
@@ -1149,7 +1044,7 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
                   <button className="archive-row" key={`${run.kind}-${run.run_id}`} onClick={() => onOpenRun(run)}>
                     <span className={`archive-icon ${run.kind === 'deep' ? 'archive-icon-deep' : ''}`}><Icon name={run.kind === 'deep' ? 'compass' : 'target'} size={17} /></span>
                     <span className="archive-row-main"><strong>{run.title}</strong><small>{run.kind === 'deep' ? 'Deep research' : 'Competitive research'} · {run.created_at ? new Date(run.created_at).toLocaleString() : 'Date unavailable'} · {short(run.run_id, 18)}</small></span>
-                    <span className="archive-row-detail"><strong>{num(sourceCount)} <small>sources fetched</small></strong><small>{num(metrics?.llm_calls)} LLM calls · {metrics?.estimated_tokens ? `~${num(metrics.estimated_tokens)} tokens` : 'token usage unavailable'}</small></span>
+                    <span className="archive-row-detail"><strong>{num(sourceCount)} <small>sources fetched</small></strong><small>{num(metrics?.llm_calls)} LLM calls · {metrics?.estimated_tokens ? `~${num(metrics.estimated_tokens)} tokens` : metrics?.llm_calls === 0 ? 'no model tokens' : 'token usage unavailable'}</small></span>
                     <Badge tone={run.status === 'completed' ? 'good' : ['failed', 'interrupted'].includes(run.status) ? 'bad' : 'busy'}>{pretty(run.status)}</Badge>
                     <Icon name="arrow" size={15} />
                   </button>
@@ -1534,12 +1429,24 @@ const DEEP_TABS = [
   ['report', 'Report'],
   ['findings', 'Findings'],
   ['gaps', 'Gaps'],
-  ['pages', 'Pages visited'],
+  ['pages', 'Pages'],
   ['sources', 'Sources'],
 ];
 
-function DeepResearch({ result, onResult, onChat, notify, health }) {
+function DeepResearch({ result, onChat, notify }) {
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      notify('Brief link copied.');
+    } catch {
+      notify('Copy the link from your browser’s address bar to share this brief.');
+    }
+  }
   const [tab, setTab] = useState('report');
+  const markdown = (result.report_markdown || '').split('\n## Sources\n')[0].split('\n## Run details\n')[0];
+  const title = markdown.match(/^# (.+)/)?.[1] || result.question || 'Research brief';
+  const body = markdown.replace(/^# .+\n?/, '');
+  const sourceCount = new Set([...(result.citations || []).map(c => c.ref), ...(result.sections || []).map(s => s.source_ref)].filter(Boolean)).size;
   const coverage = result?.coverage;
   const refs = Object.fromEntries((result?.citations || []).map(c => [c.ref, c]));
   function download() {
@@ -1551,140 +1458,131 @@ function DeepResearch({ result, onResult, onChat, notify, health }) {
   }
 
   return (
-    <>
-      <ResearchDesk api={api} Icon={Icon} result={result} health={health} notify={notify}
-        onResult={data => { setTab('report'); onResult(data); }} />
-      {result && (
-        <SourceContext.Provider value={refs}>
-          <section className="panel brief" id="brief">
-            <div className="brief-meta">
-              <strong>{pretty(result.status)}</strong>
-              <span>{num(coverage?.pages_fetched)} read · {num(coverage?.pages_failed)} failed · {result.duration_s}s</span>
-              <span>{coverage?.answer_method === 'synthesis' ? 'AI summary' : 'Source excerpts'} · {num(coverage?.llm_calls)} AI calls</span>
-              {result.report_markdown && <button className="btn-ghost" onClick={download}>Save Markdown</button>}
-            </div>
-            {result.status === 'failed' && <p role="alert">No usable sources came back. Try a narrower search or paste a public URL under Links.</p>}
-            {tab !== 'report' && coverage?.notices?.map(note => <p className="brief-note" key={note}>{note}</p>)}
-            <div className="panel-head">
-              <div className="tabs" role="tablist">
-                {DEEP_TABS.map(([id, label]) => (
-                  <button
-                    key={id}
-                    role="tab"
-                    aria-selected={tab === id}
-                    className={tab === id ? 'is-active' : ''}
-                    onClick={() => setTab(id)}
-                  >
-                    {label}
-                    {id === 'gaps' && result.gaps?.length ? <em>{result.gaps.length}</em> : null}
-                    {id === 'sources' && result.citations?.length ? <em>{result.citations.length}</em> : null}
-                  </button>
-                ))}
-              </div>
-              <button className="btn-ghost" onClick={onChat}>
-                <Icon name="chat" size={15} />
-                Ask about this run
+    <SourceContext.Provider value={refs}>
+      <section className="panel brief" id="brief">
+        <h1>{title}</h1>
+        <div className="brief-meta">
+          <strong>{pretty(result.status)}</strong>
+          <span>{num(coverage?.pages_fetched)} read · {num(coverage?.pages_failed)} failed · {result.duration_s}s</span>
+          <span>{coverage?.answer_method === 'synthesis' ? 'AI summary' : 'Source excerpts'} · {num(coverage?.llm_calls)} AI calls</span>
+          <div className="brief-actions">
+            <button className="btn-ghost" onClick={copyLink}><Icon name="link" size={15}/>Copy link</button>
+            {result.report_markdown && <button className="btn-ghost" onClick={download} title="Download Markdown">Save .md</button>}
+            {result.report_markdown && <button className="btn-ghost" onClick={() => window.print()}>Print / PDF</button>}
+          </div>
+        </div>
+        {result.status === 'failed' && <p role="alert">No usable sources came back. Try a narrower search or paste a public URL under Links.</p>}
+        {tab !== 'report' && coverage?.notices?.map(note => <p className="brief-note" key={note}>{note}</p>)}
+        <div className="panel-head">
+          <div className="tabs" role="tablist" aria-label="Brief sections">
+            {DEEP_TABS.map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={tab === id}
+                className={tab === id ? 'is-active' : ''}
+                onClick={() => setTab(id)}
+              >
+                {label}
+                {id === 'gaps' && result.gaps?.length ? <em>{result.gaps.length}</em> : null}
+                {id === 'sources' && sourceCount ? <em>{sourceCount}</em> : null}
               </button>
-            </div>
+            ))}
+          </div>
+          <button className="btn-ghost" disabled={!["completed", "partial"].includes(result.status)} onClick={onChat}>
+            <Icon name="chat" size={15} />
+            Ask a follow-up
+          </button>
+        </div>
 
-            {tab === 'report' && result.citations?.length > 0 && (
-              <div className="source-strip" aria-label="Captured sources">
-                {result.citations.map(c => (
-                  <a key={c.ref} href={c.url} target="_blank" rel="noreferrer" title={c.title || c.url}>
-                    <small>{c.ref} · {c.heading?.startsWith('Abstract · ') ? c.heading : c.url.split('/')[2]}</small>
-                    <span>{c.title || c.url}</span>
-                  </a>
-                ))}
-              </div>
-            )}
-            {tab === 'report' &&
-              (result.report_markdown ? (
-                <Prose markdown={result.report_markdown.split('\n## Sources\n')[0].split('\n## Run details\n')[0]} />
-              ) : (
-                <Empty title="No report produced" text="The run finished without usable evidence." />
+        {tab === 'report' &&
+          (result.report_markdown ? (
+            <Prose markdown={body} />
+          ) : (
+            <Empty title="No report produced" text="The run finished without usable evidence." />
+          ))}
+
+        {tab === 'report' && result.citations?.length > 0 && (
+          <div className="source-strip" aria-label="Captured sources">
+            {result.citations.map(c => (
+              <a key={c.ref} href={c.url} target="_blank" rel="noreferrer" title={c.title || c.url}>
+                <small>{c.ref} · {c.heading?.startsWith('Abstract · ') ? c.heading : c.url.split('/')[2]}</small>
+                <span>{c.title || c.url}</span>
+              </a>
+            ))}
+          </div>
+        )}
+
+        {tab === 'findings' &&
+          (result.findings?.length ? (
+            <ul className="bullets">
+              {result.findings.map((finding, index) => (
+                <li key={index}>
+                  <Inline text={String(finding)} />
+                </li>
               ))}
+            </ul>
+          ) : (
+            <Empty title="No findings" text="No evidence-backed statements were captured." />
+          ))}
 
-            {tab === 'findings' &&
-              (result.findings?.length ? (
-                <ul className="bullets">
-                  {result.findings.map((finding, index) => (
-                    <li key={index}>
-                      <Inline text={String(finding)} />
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty title="No findings" text="No evidence-backed statements were captured." />
+        {tab === 'gaps' &&
+          (result.gaps?.length ? (
+            <ul className="gaps">
+              {result.gaps.map((gap, index) => (
+                <li key={index}>
+                  <strong>{gap.question}</strong>
+                  <p>{gap.reason}</p>
+                </li>
               ))}
+            </ul>
+          ) : (
+            <Empty title="No open questions" text="No specific gaps flagged. Check the sources before drawing conclusions." />
+          ))}
 
-            {tab === 'gaps' &&
-              (result.gaps?.length ? (
-                <ul className="gaps">
-                  {result.gaps.map((gap, index) => (
-                    <li key={index}>
-                      <strong>{gap.question}</strong>
-                      <p>{gap.reason}</p>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty title="No open questions" text="No specific gaps flagged. Check the sources before drawing conclusions." />
-              ))}
-
-            {tab === 'pages' &&
-              (result.pages?.length ? (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Ref</th>
-                      <th scope="col">URL</th>
-                      <th scope="col">Type</th>
-                      <th scope="col">Status</th>
-                      <th scope="col" className="align-right">Chars</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.pages.map((page) => (
-                      <tr key={page.url}>
-                        <td><span className={`ref ref-${citeTone(page.status)}`}>{page.source_ref}</span></td>
-                        <td>
-                          <a href={page.url} target="_blank" rel="noreferrer">
-                            {short(page.url, 60)}
-                            <Icon name="external" size={12} />
-                          </a>
-                        </td>
-                        <td>{pretty(page.page_type)}</td>
-                        <td><Badge tone={page.status === 'fetched' ? 'good' : page.status === 'failed' ? 'bad' : 'neutral'}>{page.status}</Badge></td>
-                        <td className="align-right mono">{num(page.chars)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <Empty title="No pages visited" text="The crawl frontier stayed empty." />
-              ))}
-
-            {tab === 'sources' &&
-              (result.citations?.length ? (
-                <ol className="sources">
-                  {result.citations.map((citation) => (
-                    <li key={citation.ref}>
-                      <span className="ref">{citation.ref}</span>
-                      <a href={citation.url} target="_blank" rel="noreferrer">
-                        <strong>{citation.title || citation.url}</strong>
-                        <small>{citation.heading || citation.url}</small>
+        {tab === 'pages' &&
+          (result.pages?.length ? (
+            <div className="page-ledger" tabIndex={0} role="region" aria-label="Pages visited">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Ref</th>
+                  <th scope="col">URL</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="align-right">Chars</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.pages.map((page) => (
+                  <tr key={page.url}>
+                    <td><span className={`ref ref-${citeTone(page.status)}`}>{page.source_ref}</span></td>
+                    <td>
+                      <a href={page.url} target="_blank" rel="noreferrer">
+                        {short(page.url, 60)}
+                        <Icon name="external" size={12} />
                       </a>
-                      <Icon name="external" size={14} />
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <Empty title="No sources" text="Nothing citable was captured." />
-              ))}
-          </section>
-        </SourceContext.Provider>
-      )}
-    </>
+                    </td>
+                    <td>{pretty(page.page_type)}</td>
+                    <td><Badge tone={page.status === 'fetched' ? 'good' : page.status === 'failed' ? 'bad' : 'neutral'}>{page.status}</Badge></td>
+                    <td className="align-right mono">{num(page.chars)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            </div>
+          ) : (
+            <Empty title="No pages visited" text="The crawl frontier stayed empty." />
+          ))}
+
+        {tab === 'sources' && <Sources result={result} Icon={Icon}/>}
+        <div className="print-only">
+          {tab !== 'report' && <Prose markdown={body} />}
+          <h2>Sources</h2>
+          {result.citations?.map(c => <p key={c.ref}>{c.ref} · {c.title}<br/>{c.url}</p>)}
+        </div>
+      </section>
+    </SourceContext.Provider>
   );
 }
 
@@ -1924,6 +1822,15 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
   const sessionId = activeSessionId;
 
   useEffect(() => {
+    if (!activeRun && !sessionId) {
+      window.history.replaceState(null, '', '#chat');
+      return;
+    }
+    const path = '#chat/' + (activeRun || 'latest') + (sessionId ? '/' + sessionId : '');
+    window.history.replaceState(null, '', path);
+  }, [activeRun, sessionId]);
+
+  useEffect(() => {
     api('/research/runs?limit=100')
       .then((items) => {
         const available = items.filter((item) => ['completed', 'partial'].includes(item.status));
@@ -1938,7 +1845,7 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
   }, []);
 
   useEffect(() => {
-    if (runId) setActiveRun(runId);
+    setActiveRun(runId || '');
   }, [runId]);
 
   useEffect(() => {
@@ -2022,10 +1929,10 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
     <>
       <Masthead
         eyebrow="Research chat"
-        title="Interrogate the evidence"
+        title="Ask about a saved brief"
         lede="Ask about a competitive run or deep research. Answers use only that run’s captured pages and offers, include source links, and call out missing evidence instead of guessing."
         actions={
-          <button className="btn-ghost" onClick={startNew}>
+          <button className="btn-ghost" disabled={busy} onClick={startNew}>
             New chat
           </button>
         }
@@ -2035,7 +1942,7 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
         <aside className="chat-scope">
           <label className="field">
             <span>Research run</span>
-            <select value={activeRun} onChange={(e) => { setActiveRun(e.target.value); setActiveSessionId(''); }}>
+            <select value={activeRun} disabled={busy} onChange={(e) => { setActiveRun(e.target.value); setActiveSessionId(''); }}>
               <option value="">Most recent run</option>
                 {runs.map((run) => (
                   <option key={`${run.kind}-${run.run_id}`} value={run.run_id}>
