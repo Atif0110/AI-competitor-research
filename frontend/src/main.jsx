@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import './desk.css';
+import { ResearchDesk, SourceContext } from './ResearchDesk';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
@@ -238,7 +240,8 @@ function citeTone(ref) {
 /* app shell                                                           */
 /* ------------------------------------------------------------------ */
 function App() {
-  const [page, setPage] = useState('dashboard');
+  const [page, setPage] = useState('deep');
+  const [draft, setDraft] = useState(0);
   const [health, setHealth] = useState(null);
   const [toast, setToast] = useState('');
   const [runId, setRunId] = useState(null);
@@ -330,10 +333,16 @@ function App() {
   const online = health?.status === 'ok';
   const configuredModels = Object.entries(health?.llm_models || {}).filter(([, model]) => model);
   const providerMissing = online && health?.mode === 'live' && !configuredModels.length;
+  const newStudy = () => {
+    setDeepRun(null);
+    setDraft(value => value + 1);
+    navigate('deep');
+    window.scrollTo(0, 0);
+  };
   const navGroups = [
-    { label: 'Workspace', items: [['dashboard', 'Overview', 'grid'], ['monitors', 'Competitor monitors', 'pulse'], ['history', 'Research history', 'layers']] },
-    { label: 'Build the research', items: [['deep', 'Web research', 'compass'], ['run', 'Compare companies', 'target']] },
-    { label: 'Review findings', items: [['evidence', 'Evidence library', 'doc'], ['signals', 'Market signals', 'pulse'], ['chat', 'Research chat', 'chat'], ['reports', 'Reports', 'doc']] },
+    { label: 'Workspace', items: [['deep', 'Research', 'compass'], ['history', 'History', 'layers'], ['chat', 'Research chat', 'chat'], ['dashboard', 'Overview', 'grid']] },
+    { label: 'Competitive intelligence', items: [['monitors', 'Competitor monitors', 'pulse'], ['run', 'Compare companies', 'target'], ['signals', 'Market signals', 'pulse']] },
+    { label: 'Library', items: [['evidence', 'Evidence', 'doc'], ['reports', 'Reports', 'doc']] },
   ];
   const normalizedNavFilter = navFilter.trim().toLowerCase();
   const pageTitle = Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
@@ -350,9 +359,9 @@ function App() {
       </a>
 
       <aside className="workspace-sidebar" aria-label="Workspace navigation">
-        <button className="site-brand" onClick={() => navigate('dashboard')} aria-label="Scope intelligence home">
-          <span className="site-brand-mark"><i /><i /><i /></span>
-          <span className="site-brand-copy"><strong>Scope</strong><small>MARKET INTELLIGENCE</small></span>
+        <button className="site-brand" onClick={newStudy} aria-label="Folio home">
+          <img src="/folio.svg" width="34" height="34" alt="" />
+          <span className="site-brand-copy"><strong>Folio</strong></span>
         </button>
         <label className="workspace-search">
           <Icon name="search" size={16} />
@@ -386,10 +395,10 @@ function App() {
       <main className="main" id="main">
         <header className="workspace-topbar">
           <button className="workspace-mobile-toggle" onClick={() => setNavOpen((open) => !open)} aria-label={navOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={navOpen}><Icon name="menu" /></button>
-          <div className="workspace-crumb"><span>Scope</span><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
+          <div className="workspace-crumb"><span>Folio</span><span aria-hidden="true">/</span><strong>{pageTitle}</strong></div>
           <div className="workspace-topbar-actions">
             <div className={`connection-pill${online ? ' is-online' : health?.status === 'error' ? ' is-offline' : ''}`} aria-live="polite" title={health?.llm_provider_chain?.length ? `AI route: ${health.active_llm_provider || 'not selected'} · ${health.active_llm_model || 'model unavailable'} · configured: ${configuredModels.map(([provider]) => provider).join(', ') || 'none'}` : undefined}><span className="connection-dot" /><span>{online ? 'Connected' : health?.status === 'error' ? 'Offline' : 'Connecting'}</span></div>
-            <button className="btn-primary site-new" onClick={() => navigate('deep')} aria-label="New research"><Icon name="plus" size={15} /><span>New research</span></button>
+            <button className="btn-primary site-new" onClick={newStudy} aria-label="New research"><Icon name="plus" size={15} /><span>New research</span></button>
           </div>
         </header>
         <div className="content">
@@ -406,17 +415,17 @@ function App() {
             </div>
           )}
 
-          {online && health?.public_workspace && (
+          {online && health?.public_workspace && page !== 'deep' && (
             <div className="workspace-notice" role="note">
               <Icon name="alert" size={16} />
               <div><strong>Shared public workspace</strong><p>Runs, reports, evidence and chat history can be seen by anyone using this app. Don’t enter confidential information.</p></div>
             </div>
           )}
 
-          {providerMissing && (
+          {providerMissing && page !== 'deep' && (
             <div className="workspace-notice" role="status">
               <Icon name="key" size={16} />
-              <div><strong>No AI provider key is configured</strong><p>The API is online, but research will use its deterministic fallback. Add a provider key in the backend host’s environment settings, then restart the service.</p></div>
+              <div><strong>Research works without keys</strong><p>Use Research for real web sources, papers and comparisons. The separate competitor monitor uses demo offers until a model is configured.</p></div>
             </div>
           )}
 
@@ -426,12 +435,12 @@ function App() {
           {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => setPage('evidence')} onAsk={askAboutRun} notify={setToast} />}
           {page === 'deep' && (
             <DeepResearch
+              key={draft}
               result={deepRun}
               onResult={setDeepRun}
               onChat={() => askAboutRun(deepRun?.run_id)}
               notify={setToast}
               health={health}
-              onNeedKey={() => setToast('This workspace is not accepting public research requests yet. The service owner needs to enable public workspace access in the backend deployment.')}
             />
           )}
           {page === 'evidence' && <Evidence runId={runId} notify={setToast} />}
@@ -515,7 +524,7 @@ function Dashboard({ runId, onNavigate, onOpenRun, health }) {
           <div className="preview-window">
             <div className="preview-chrome">
               <span className="preview-lights"><i /><i /><i /></span>
-              <span className="preview-address"><span className="site-brand-mark"><i /><i /><i /></span> scope / research desk</span>
+              <span className="preview-address"><span className="site-brand-mark"><i /><i /><i /></span> folio / research desk</span>
               <span className="preview-chrome-status"><i /> {latestRun ? pretty(latestRun.status) : 'READY'}</span>
             </div>
             <div className="preview-body">
@@ -934,7 +943,7 @@ function Monitors({ health, onStart, onOpenRun, onRetry }) {
           <span className="eyebrow">BACKEND-POWERED RESEARCH</span>
           <h2>Compare two companies</h2>
           <p>Runs use the deployment’s server-side {providerName} credentials; the provider key is never sent to your browser.</p>
-          {!providerConfigured ? <p className="monitor-demo-provider" role="status">No AI provider key is configured yet. The backend will use its deterministic fallback.</p> : null}
+          {!providerConfigured ? <p className="monitor-demo-provider" role="status">This monitor will return demo offers. For a live comparison without model keys, open Research and select Compare.</p> : null}
         </div>
         <form className="form monitor-form monitor-demo-form" onSubmit={(event) => void runPublicDemo(event)}>
           <label className="field">
@@ -1521,12 +1530,6 @@ function CompetitiveRun({ onStart, runId, onClearRun, onViewEvidence, onAsk, not
 /* ------------------------------------------------------------------ */
 /* deep research                                                       */
 /* ------------------------------------------------------------------ */
-const DEEP_MODES = [
-  ['url', 'Websites & papers'],
-  ['topic', 'A topic'],
-  ['compare', 'A comparison'],
-];
-
 const DEEP_TABS = [
   ['report', 'Report'],
   ['findings', 'Findings'],
@@ -1535,161 +1538,33 @@ const DEEP_TABS = [
   ['sources', 'Sources'],
 ];
 
-function DeepResearch({ result, onResult, onChat, notify, health, onNeedKey }) {
-  const [mode, setMode] = useState('url');
-  const [url, setUrl] = useState('');
-  const [sourceUrls, setSourceUrls] = useState('');
-  const [topic, setTopic] = useState('');
-  const [rivals, setRivals] = useState('');
-  const [question, setQuestion] = useState('');
-  const [pages, setPages] = useState(4);
-  const [useSearch, setUseSearch] = useState(true);
+function DeepResearch({ result, onResult, onChat, notify, health }) {
   const [tab, setTab] = useState('report');
-  const [busy, setBusy] = useState(false);
-  const maxPageBudget = Math.max(1, Number(health?.deep_research?.max_pages || 4));
-  const minPageBudget = Math.min(2, maxPageBudget);
-
-  useEffect(() => {
-    setPages((current) => Math.min(maxPageBudget, Math.max(minPageBudget, current)));
-  }, [maxPageBudget, minPageBudget]);
-
-  const submit = async (event) => {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const payload = {
-        mode,
-        url: mode === 'url' ? url.trim() : null,
-        source_urls: sourceUrls.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
-        topic: mode === 'topic' ? topic.trim() : null,
-        competitors: mode === 'compare' ? rivals.split(',').map((c) => c.trim()).filter(Boolean) : [],
-        question: question.trim(),
-        max_pages: pages,
-        use_search: useSearch,
-      };
-      const data = await api('/research/deep', { method: 'POST', body: JSON.stringify(payload) });
-      onResult(data);
-      setTab('report');
-    } catch (error) {
-      if (error.code === 'auth') onNeedKey?.();
-      notify(error.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const coverage = result?.coverage;
-  const searchLive = health?.deep_research?.search !== false;
+  const refs = Object.fromEntries((result?.citations || []).map(c => [c.ref, c]));
+  function download() {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([result.report_markdown], {type: 'text/markdown;charset=utf-8'}));
+    link.download = `folio-${result.run_id}.md`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
 
   return (
     <>
-      <Masthead
-        eyebrow="Web research"
-        title="Research any question, site, or paper"
-        lede="Start with a topic, a website, or published sources. Findings stay tied to captured evidence, with citations and unanswered questions made visible."
-      />
-
-      <section className="panel panel-form">
-        <div className="segmented" role="tablist" aria-label="Research mode">
-          {DEEP_MODES.map(([id, label]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={mode === id}
-              className={mode === id ? 'is-active' : ''}
-              onClick={() => setMode(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {!searchLive && (mode === 'topic' || mode === 'compare') && (
-          <p className="data-warning" role="status">
-            Web search is off on the API, so this run can only use the URLs you provide. Set
-            <span className="mono"> DEEP_SEARCH_ENABLED=true</span> on the Northflank Environment page and redeploy.
-          </p>
-        )}
-
-        <form className="form form-grid" onSubmit={submit}>
-          {mode === 'url' && (
-            <label className="field">
-              <span>Website or published source URL</span>
-              <input required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.org/article or a paper PDF" />
-              <small>We’ll read the page, follow relevant links within the crawl budget, and cite captured sources.</small>
-            </label>
-          )}
-
-          {mode === 'topic' && (
-            <label className="field">
-              <span>Topic</span>
-              <input required value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="How does urban tree cover affect heat and health?" />
-            </label>
-          )}
-
-          {mode === 'compare' && (
-            <>
-              <label className="field">
-                <span>Question or subject</span>
-                <input required value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="How do two approaches to drought resilience compare?" />
-              </label>
-              <label className="field">
-                <span>Other people, organizations, or subjects</span>
-                <input required value={rivals} onChange={(e) => setRivals(e.target.value)} placeholder="Approach A, Approach B" />
-                <small>Comma separated. Comparisons are not limited to companies.</small>
-              </label>
-            </>
-          )}
-
-          <label className="field field-wide">
-            <span>What should the research answer?</span>
-            <input
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="What does the evidence show, and what are its limitations?"
-            />
-            <small>Leave empty to let the planner derive its own questions.</small>
-          </label>
-
-          <label className="field field-wide">
-            <span>Source URLs to include (optional)</span>
-            <textarea rows="3" value={sourceUrls} onChange={(e) => setSourceUrls(e.target.value)} placeholder={'Paste one website, paper, or PDF URL per line\nhttps://arxiv.org/pdf/…'} />
-            <small>Use these to ground the research in specific sources. Up to 10 URLs; web search can find additional sources.</small>
-          </label>
-
-          <div className="field field-wide controls">
-            <label className="slider">
-              <span>
-                Source page budget <strong className="mono">{pages}</strong>
-              </span>
-              <input type="range" min={minPageBudget} max={maxPageBudget} value={pages} onChange={(e) => setPages(Number(e.target.value))} />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={useSearch} onChange={(e) => setUseSearch(e.target.checked)} />
-              <span>Find corroborating sources on the web</span>
-            </label>
-          </div>
-
-          <div className="field-wide">
-            <button className={`btn-primary${busy ? ' is-busy' : ''}`} disabled={busy}>
-              {busy ? 'Researching…' : 'Start research'}
-            </button>
-            <small className="muted">This run waits on the API. A larger page budget can take several minutes.</small>
-          </div>
-        </form>
-      </section>
-
+      <ResearchDesk api={api} Icon={Icon} result={result} health={health} notify={notify}
+        onResult={data => { setTab('report'); onResult(data); }} />
       {result && (
-        <>
-          <section className="stat-row" aria-label="Coverage">
-            <Stat label="Status" value={pretty(result.status)} note={`${result.duration_s}s elapsed`} />
-            <Stat label="Source quality" value={`${num(coverage?.pages_fetched)} fetched`} note={`${num(coverage?.pages_failed)} failed · ${num(coverage?.pages_skipped)} skipped`} />
-            <Stat label="Crawl performance" value={`${num(coverage?.crawl_concurrency_peak)} max parallel`} note={`${Number(coverage?.crawl_duration_s ?? 0).toFixed(1)}s · depth ${num(coverage?.crawl_depth_reached)} · ${num(coverage?.pages_selected)}/${num(coverage?.pages_discovered)} selected/discovered`} />
-            <Stat label="Sections" value={num(coverage?.sections)} note={`${num(coverage?.facts)} facts extracted`} />
-            <Stat label="Run usage" value={`${num(coverage?.llm_calls)} AI calls`} note={`${coverage?.providers_attempted?.length ? `Providers tried: ${coverage.providers_attempted.join(' → ')} · ` : ''}${coverage?.estimated_tokens ? `~${num(coverage.estimated_tokens)} estimated tokens` : coverage?.llm_calls ? 'token estimate unavailable' : '0 estimated tokens'} · ${num(coverage?.characters)} evidence chars`} />
-          </section>
-
-          <section className="panel">
+        <SourceContext.Provider value={refs}>
+          <section className="panel brief" id="brief">
+            <div className="brief-meta">
+              <strong>{pretty(result.status)}</strong>
+              <span>{num(coverage?.pages_fetched)} read · {num(coverage?.pages_failed)} failed · {result.duration_s}s</span>
+              <span>{coverage?.answer_method === 'synthesis' ? 'AI summary' : 'Source excerpts'} · {num(coverage?.llm_calls)} AI calls</span>
+              {result.report_markdown && <button className="btn-ghost" onClick={download}>Save Markdown</button>}
+            </div>
+            {result.status === 'failed' && <p role="alert">No usable sources came back. Try a narrower search or paste a public URL under Links.</p>}
+            {tab !== 'report' && coverage?.notices?.map(note => <p className="brief-note" key={note}>{note}</p>)}
             <div className="panel-head">
               <div className="tabs" role="tablist">
                 {DEEP_TABS.map(([id, label]) => (
@@ -1712,9 +1587,19 @@ function DeepResearch({ result, onResult, onChat, notify, health, onNeedKey }) {
               </button>
             </div>
 
+            {tab === 'report' && result.citations?.length > 0 && (
+              <div className="source-strip" aria-label="Captured sources">
+                {result.citations.map(c => (
+                  <a key={c.ref} href={c.url} target="_blank" rel="noreferrer" title={c.title || c.url}>
+                    <small>{c.ref} · {c.heading?.startsWith('Abstract · ') ? c.heading : c.url.split('/')[2]}</small>
+                    <span>{c.title || c.url}</span>
+                  </a>
+                ))}
+              </div>
+            )}
             {tab === 'report' &&
               (result.report_markdown ? (
-                <Prose markdown={result.report_markdown} />
+                <Prose markdown={result.report_markdown.split('\n## Sources\n')[0].split('\n## Run details\n')[0]} />
               ) : (
                 <Empty title="No report produced" text="The run finished without usable evidence." />
               ))}
@@ -1743,7 +1628,7 @@ function DeepResearch({ result, onResult, onChat, notify, health, onNeedKey }) {
                   ))}
                 </ul>
               ) : (
-                <Empty title="No open questions" text="Every planned question found supporting evidence." />
+                <Empty title="No open questions" text="No specific gaps flagged. Check the sources before drawing conclusions." />
               ))}
 
             {tab === 'pages' &&
@@ -1797,7 +1682,7 @@ function DeepResearch({ result, onResult, onChat, notify, health, onNeedKey }) {
                 <Empty title="No sources" text="Nothing citable was captured." />
               ))}
           </section>
-        </>
+        </SourceContext.Provider>
       )}
     </>
   );
@@ -2104,6 +1989,7 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
         method: 'POST',
         body: JSON.stringify({
           question,
+          use_llm: false,
           run_id: activeRun || null,
           session_id: sessionId || null,
         }),
@@ -2148,7 +2034,7 @@ function ResearchChat({ runId, sessionId: savedSessionId, notify }) {
       <div className="chat">
         <aside className="chat-scope">
           <label className="field">
-            <span>Scope</span>
+            <span>Research run</span>
             <select value={activeRun} onChange={(e) => { setActiveRun(e.target.value); setActiveSessionId(''); }}>
               <option value="">Most recent run</option>
                 {runs.map((run) => (
@@ -2364,6 +2250,7 @@ function Prose({ markdown }) {
 const INLINE_PATTERN = /(\*\*[^*]+\*\*|`[^`]+`|\[(S\d+)\])/g;
 
 function Inline({ text }) {
+  const refs = React.useContext(SourceContext);
   const parts = [];
   const source = String(text || '');
   let cursor = 0;
@@ -2373,11 +2260,13 @@ function Inline({ text }) {
   while ((match = INLINE_PATTERN.exec(source)) !== null) {
     if (match.index > cursor) parts.push(source.slice(cursor, match.index));
     if (match[2]) {
-      parts.push(
-        <span className="ref" key={match.index}>
-          {match[2]}
-        </span>,
-      );
+      const citation = refs[match[2]];
+      parts.push(citation && /^https?:\/\//i.test(citation.url)
+        ? <a className="ref" target="_blank" rel="noreferrer" key={match.index}
+            href={citation.url} title={citation.title || citation.url}
+            aria-label={`Open ${match[2]} · ${citation.title || citation.url}`}>{match[2]}</a>
+        : <span className="ref" key={match.index}>{match[2]}</span>);
+
     } else if (match[0].startsWith('**')) {
       parts.push(<strong key={match.index}>{match[0].slice(2, -2)}</strong>);
     } else {

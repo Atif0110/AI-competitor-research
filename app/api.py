@@ -14,7 +14,7 @@ import time
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,7 +61,8 @@ class DeepResearchRequest(BaseModel):
     max_pages: int = Field(default=0, ge=0, le=60)
     max_depth: int = Field(default=0, ge=0, le=4)
     use_search: bool = True
-    use_llm: bool = True
+    use_llm: bool = False
+    search_scope: Literal["web", "papers"] = "web"
 
     @field_validator("url")
     @classmethod
@@ -91,6 +92,7 @@ class DeepResearchRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    use_llm: bool = False
     question: str = Field(min_length=1, max_length=2000)
     run_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
     session_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
@@ -476,6 +478,7 @@ def create_app():
                 "max_pages": settings.deep_max_pages,
                 "max_depth": settings.deep_max_depth,
                 "search": settings.deep_search_enabled,
+                "search_scopes": ["web", "papers"],
                 "chat": {
                     "top_k": settings.chat_top_k,
                     "min_relevance": settings.chat_min_relevance,
@@ -567,7 +570,9 @@ def create_app():
             competitors=[c for c in payload.competitors if c][:8],
             question=payload.question,
             max_pages=payload.max_pages or None,
-            max_depth=payload.max_depth if payload.max_depth else None,
+            max_depth=payload.max_depth if "max_depth" in payload.model_fields_set else None,
+            search_scope=payload.search_scope,
+            summary_only=True,
             use_search=payload.use_search,
             use_llm=payload.use_llm,
             extra_seeds=payload.source_urls,
@@ -620,7 +625,8 @@ def create_app():
                     _index_competitive_run_for_chat(documents, payload.run_id, target)
                 except Exception:
                     logger.exception("could not prepare competitive run %s for chat", payload.run_id)
-        chat = ResearchChat(documents)
+        chat = (ResearchChat(documents) if payload.use_llm and settings.deep_llm_enabled
+                else ResearchChat(documents, client=None))
         answer = chat.ask(
             payload.question,
             run_id=payload.run_id,

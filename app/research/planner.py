@@ -122,6 +122,8 @@ def build_plan(
     if not objective:
         if request.mode == ResearchMode.url and request.url:
             objective = f"Research everything relevant on {request.url}"
+        elif request.mode == ResearchMode.topic and request.topic:
+            objective = request.topic.strip()
         elif request.competitors:
             objective = (
                 f"Compare {request.company or getattr(request, 'topic', None) or 'the target'} with "
@@ -130,7 +132,7 @@ def build_plan(
         else:
             objective = "Research the topic as deeply as the available sources allow"
 
-    llm_plan = _llm_plan(request, objective) if (request.use_llm and llm is not None) else None
+    llm_plan = _llm_plan(request, objective, llm) if (request.use_llm and llm is not None) else None
 
     plan = ResearchPlan(
         objective=objective,
@@ -155,7 +157,7 @@ def build_plan(
         plan.search_queries = _deterministic_queries(plan.subject, objective, plan.keywords)
     elif not plan.search_queries and request.mode == ResearchMode.compare:
         plan.search_queries = _clean_list(
-            [f"{plan.subject} {competitor} {objective}" for competitor in request.competitors[:5]],
+            [f"{plan.subject} {competitor} {request.question}".strip() for competitor in request.competitors[:5]],
             6,
         )
     elif not plan.search_queries and request.mode == ResearchMode.url:
@@ -191,23 +193,11 @@ def _normalize_seed(url: str) -> str:
     parsed = urlparse(candidate)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return ""
-    return f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+    return parsed._replace(path=parsed.path or "/", fragment="").geturl()
 
 
-def _llm_plan(request: ResearchRequest, objective: str) -> Optional[ResearchPlan]:
+def _llm_plan(request: ResearchRequest, objective: str, client) -> Optional[ResearchPlan]:
     """Ask the model for a plan; return None when it cannot help."""
-    from app.llm.client import LLMError
-
-    try:
-        from app.llm.client import LLMClient
-    except Exception:  # pragma: no cover - import guard
-        return None
-
-    try:
-        client = _shared_client()
-    except LLMError as exc:
-        logger.info("planner LLM unavailable: %s", exc)
-        return None
     if client is None or client.provider_name == "demo":
         return None
 
@@ -237,18 +227,6 @@ def _llm_plan(request: ResearchRequest, objective: str) -> Optional[ResearchPlan
         page_types=_page_types(parsed.get("page_types")),
         planner="llm",
     )
-
-
-_CLIENT_SINGLETON = None
-
-
-def _shared_client():
-    global _CLIENT_SINGLETON
-    if _CLIENT_SINGLETON is None:
-        from app.llm.client import LLMClient
-
-        _CLIENT_SINGLETON = LLMClient()
-    return _CLIENT_SINGLETON
 
 
 def _parse_plan_json(raw: str):

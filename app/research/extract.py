@@ -178,7 +178,11 @@ def build_sections(
     page_id: Optional[int],
     source_ref: str,
 ) -> List[ResearchSection]:
-    units = split_sections(document.markdown or document.text)
+    if document.origin in {"abstract", "encyclopedia"}:
+        # Preserve whole abstracts so the ranker sees sentence positions in the original document.
+        units = [(document.markdown.split("\n", 1)[0].removeprefix("## "), document.text)]
+    else:
+        units = split_sections(document.markdown or document.text)
     sections: List[ResearchSection] = []
     for index, (heading, content) in enumerate(units):
         sections.append(
@@ -317,7 +321,7 @@ class FactExtractor:
                     page_id=page_id,
                     source_ref=source_ref,
                     url=document.final_url or document.url,
-                    subject=document.title,
+                    subject=document.title[:200],
                     question=str(item.get("question") or "")[:300],
                     statement=statement[:800],
                     value=_stringify(item.get("value")),
@@ -365,7 +369,7 @@ class FactExtractor:
                     page_id=page_id,
                     source_ref=source_ref,
                     url=document.final_url or document.url,
-                    subject=document.title,
+                    subject=document.title[:200],
                     question="",
                     statement=candidate,
                     value=(values[0] if values else None),

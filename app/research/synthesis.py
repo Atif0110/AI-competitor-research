@@ -59,6 +59,9 @@ def synthesize(
     result: DeepResearchResult,
     client=None,
 ) -> Synthesis:
+    if result.request.summary_only or client is None:
+        from app.research.brief import write_brief
+        return write_brief(result, client)
     plan = result.plan
     questions = plan.questions(8)
     facts_by_q: Dict[str, List[Fact]] = defaultdict(list)
@@ -318,10 +321,11 @@ def _assemble_report(
 ) -> str:
     coverage = result.coverage
     lines: List[str] = []
-    lines.append(f"# Research report — {result.plan.objective or result.question or 'untitled query'}")
+    from app.research.brief import clean
+    lines.append("# " + clean(result.plan.objective or result.question or "Research report"))
     lines.append("")
-    if result.plan.subject:
-        lines.append(f"**Subject:** {result.plan.subject}  ")
+    header = lines
+    lines = ["## Run details", ""]
     lines.append(f"**Mode:** {result.mode.value}  ")
     lines.append(
         f"**Evidence captured:** {coverage.pages_fetched} pages / "
@@ -341,6 +345,8 @@ def _assemble_report(
         lines.append("**Planner/model:** disabled — this report is built directly from captured evidence.")
     lines.append("")
 
+    details = lines
+    lines = header + result.coverage.notices + [""]
     if blocks:
         lines.append("## What the evidence shows")
         lines.append("")
@@ -349,19 +355,22 @@ def _assemble_report(
             lines.append("")
 
     if gaps:
-        lines.append("## Open questions (no supporting evidence captured)")
+        lines.append("## Open questions")
         lines.append("")
-        lines.extend(f"- {gap.question} — {gap.reason}" for gap in gaps)
+        lines.extend(f"- {clean(gap.question)} · {gap.reason}" for gap in gaps)
         lines.append("")
 
     if result.citations:
         lines.append("## Sources")
         lines.append("")
         for citation in result.citations:
-            title = f" — {citation.title}" if citation.title else ""
+            title = f" · {clean(citation.title)}" if citation.title else ""
+            if citation.heading.startswith("Abstract · "):
+                title += " · " + citation.heading
             lines.append(f"- [{citation.ref}] {citation.url}{title}")
         lines.append("")
 
+    lines.extend(details)
     if result.pages:
         lines.append("## Pages visited")
         lines.append("")

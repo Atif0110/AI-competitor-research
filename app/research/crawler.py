@@ -210,7 +210,9 @@ class Crawler:
         budget: Optional[CrawlBudget] = None,
         approved_hosts: Optional[Iterable[str]] = None,
         max_chars: Optional[int] = None,
+        prefetched: Optional[Dict[str, PageDocument]] = None,
     ):
+        self.prefetched = prefetched or {}
         self.fetcher = fetcher or Fetcher()
         self.budget = budget or CrawlBudget()
         self.approved_hosts = {
@@ -299,7 +301,7 @@ class Crawler:
 
             host = host_of(url)
             external = bool(self.approved_hosts) and host not in self.approved_hosts
-            score = url_score(url, plan, anchor_text)
+            score = url_score(url, plan, anchor_text) if discovered else 0.0
             if external:
                 if not self.budget.follow_external:
                     return False
@@ -317,8 +319,9 @@ class Crawler:
             )
             return True
 
-        for seed in seeds:
-            enqueue(seed, 0, priority_bonus=6.0, discovered=False)
+        for rank, seed in enumerate(seeds):
+            # Preserve user-supplied URLs and the discovery order ahead of child links.
+            enqueue(seed, 0, priority_bonus=100 - rank, discovered=False)
 
         host_page_limit = max(1, int(self.budget.max_pages_per_host))
         while queue:
@@ -424,7 +427,8 @@ class Crawler:
                         )
                         logger.exception("page callback failed for %s", document.url)
 
-                if document.depth >= self.budget.max_depth:
+                if (document.depth >= self.budget.max_depth or document.origin in {"abstract", "encyclopedia"}
+                        or document.scraper == "pypdf" or outcome.pages_selected >= self.budget.max_pages):
                     continue
                 in_domain_added = 0
                 for link in document.links[:60]:
@@ -435,7 +439,8 @@ class Crawler:
                     ) and (not self.approved_hosts or host_of(link) in self.approved_hosts):
                         in_domain_added += 1
 
-                if document.depth == 0 and in_domain_added == 0 and self.budget.max_depth >= 1:
+                if (document.depth == 0 and in_domain_added == 0 and self.budget.max_depth >= 1
+                        and plan_terms & {"pricing", "products", "company", "plans", "cost", "price"}):
                     # JavaScript-only sites may expose no useful links in HTML.
                     root = document.final_url or document.url
                     host = host_of(root)
@@ -465,6 +470,8 @@ class Crawler:
         return outcome
 
     def _fetch_one(self, url: str, depth: int, plan: ResearchPlan) -> PageDocument:
+        if url in self.prefetched:
+            return self.prefetched[url].model_copy(deep=True)
         result: FetchResult = self.fetcher.fetch(url)
 
         if not result.ok:

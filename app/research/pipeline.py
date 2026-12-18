@@ -22,7 +22,8 @@ from typing import Callable, Dict, List, Optional, Sequence
 from urllib.parse import urlparse
 
 from app.config import settings
-from app.research.crawler import CrawlBudget, Crawler, classify_by_url
+from app.research.crawler import CrawlBudget, Crawler
+from app.research.discovery import Discovery, discover
 from app.research.extract import FactExtractor, ReviewExtractor, build_sections, classify_page
 from app.research.fetching import Fetcher
 from app.research.models import (
@@ -103,9 +104,11 @@ class DeepResearchPipeline:
         if request.mode == ResearchMode.url and not request.url:
             request.mode = ResearchMode.topic
 
+        model = self.llm if request.use_llm and settings.deep_llm_enabled and self._provider != "demo" else None
+        extraction_model = None if request.summary_only else model
         plan = build_plan(
             request,
-            llm=self.llm if request.use_llm else None,
+            llm=extraction_model,
             max_pages=request.max_pages,
             max_depth=request.max_depth,
         )
@@ -148,10 +151,10 @@ class DeepResearchPipeline:
 
         try:
             seed_urls = list(plan.seed_urls)
+            discovery = Discovery()
             if request.use_search and search.available:
-                # Search can add corroborating sources for URL research too;
-                # explicit source URLs remain in the seed set alongside them.
-                seed_urls.extend(self._search_seeds(search, plan, limit=6))
+                discovery = discover(plan, search, request.search_scope, min(12, plan.max_pages - len(seed_urls)))
+                seed_urls.extend(discovery.urls)
 
             external_seeds = {
                 urlparse(url).netloc.lower()
@@ -170,6 +173,7 @@ class DeepResearchPipeline:
                 fetcher=fetcher,
                 budget=budget,
                 approved_hosts=external_seeds,
+                prefetched=discovery.prefetched,
             )
 
             coverage_pages = 0
@@ -192,11 +196,11 @@ class DeepResearchPipeline:
                 result.sections.extend(sections)
                 total_chars += len(document.text)
 
-                facts = self._extract_facts(document, plan, page_id, ref)
+                facts = self._extract_facts(document, plan, page_id, ref, extraction_model)
                 self.documents.save_facts(run_id, facts)
                 result.facts.extend(facts)
 
-                if request.extract_reviews:
+                if request.extract_reviews and extraction_model:
                     self._store_reviews(document)
 
                 coverage_pages += 1
@@ -241,7 +245,11 @@ class DeepResearchPipeline:
                 on_progress=crawl_progress,
             )
             coverage_pages = len(outcome.fetched)
-            coverage_failed = len(outcome.failed)
+            coverage_failed = sum(p.status == "failed" for p in outcome.pages)
+            if any(p.origin == "encyclopedia" for p in outcome.fetched):
+                discovery.notices.append("Wikipedia coverage is limited to article introductions.")
+            if coverage_pages and all(p.origin == "encyclopedia" for p in outcome.fetched):
+                discovery.notices.append("Only Wikipedia returned readable text. Verify with primary sources.")
             errors.extend(outcome.errors)
             for document in outcome.pages:
                 if document.usable and document.url in processed_urls:
@@ -267,21 +275,23 @@ class DeepResearchPipeline:
                 fetch_duration_s=round(outcome.fetch_duration_s, 3),
                 extraction_duration_s=round(extraction_duration, 3),
                 external_sources=outcome.external_used,
-                search_queries=(len(plan.search_queries) if request.use_search and search.available else 0),
+                search_queries=len(discovery.attempts),
+                abstracts=sum(p.origin == "abstract" for p in outcome.fetched),
+                notices=discovery.notices,
                 sections=len(result.sections),
                 facts=len(result.facts),
                 characters=total_chars,
-                search_backend=search.name if search.available else "none",
+                search_backend=", ".join(dict.fromkeys(discovery.attempts)) or "none",
                 budget_exhausted=outcome.budget_exhausted,
-                llm_enabled=self._provider != "demo",
-                provider=self._provider,
+                llm_enabled=model is not None,
+                provider=self._provider if model else None,
             )
 
             result.citations = self.documents.citations_for_run(run_id)
             result.pages = self.documents.pages_for_run(run_id)
 
             synthesis_started = time.monotonic()
-            synthesis = synthesize(result, client=self.llm)
+            synthesis = synthesize(result, client=model)
             result.coverage.synthesis_duration_s = round(
                 time.monotonic() - synthesis_started, 3
             )
@@ -297,15 +307,18 @@ class DeepResearchPipeline:
             if coverage_pages == 0:
                 status = ResearchStatus.failed
                 errors.append("no pages could be fetched for this run")
-            elif outcome.errors or self._is_incomplete(
-                coverage_pages, coverage_failed, outcome.budget_exhausted
+            elif (
+                outcome.errors or not result.sections or not result.findings
+                or coverage_failed >= coverage_pages
+                or all(p.origin == "encyclopedia" for p in outcome.fetched)
+                or self._is_incomplete(coverage_pages, coverage_failed, outcome.budget_exhausted)
             ):
                 status = ResearchStatus.partial
 
             result.status = status
             result.errors = errors
             result.duration_s = round(time.monotonic() - started, 2)
-            llm_end = self.llm.telemetry() if self.llm and hasattr(self.llm, "telemetry") else {}
+            llm_end = model.telemetry() if model and hasattr(model, "telemetry") else {}
             result.coverage.duration_s = result.duration_s
             result.coverage.llm_calls = int(llm_end.get("calls", 0))
             result.coverage.estimated_tokens = int(llm_end.get("estimated_tokens", 0))
@@ -318,7 +331,8 @@ class DeepResearchPipeline:
             self.documents.update_run(
                 run_id,
                 status=status.value,
-                coverage=result.coverage.model_dump(),
+                coverage={**result.coverage.model_dump(), "findings": result.findings,
+                          "gaps": [gap.model_dump() for gap in result.gaps]},
                 report_markdown=result.report_markdown,
                 error="; ".join(errors[:5]) if errors else None,
             )
@@ -338,7 +352,7 @@ class DeepResearchPipeline:
             result.status = ResearchStatus.failed
             result.errors = errors + [str(exc)]
             result.duration_s = round(time.monotonic() - started, 2)
-            llm_end = self.llm.telemetry() if self.llm and hasattr(self.llm, "telemetry") else {}
+            llm_end = model.telemetry() if model and hasattr(model, "telemetry") else {}
             result.coverage.duration_s = result.duration_s
             result.coverage.llm_calls = int(llm_end.get("calls", 0))
             result.coverage.estimated_tokens = int(llm_end.get("estimated_tokens", 0))
@@ -385,35 +399,16 @@ class DeepResearchPipeline:
             return NullSearch()
         return build_search(True)
 
-    def _search_seeds(
-        self,
-        search: SearchBackend,
-        plan: ResearchPlan,
-        limit: int = 6,
-    ) -> List[str]:
-        urls: List[str] = []
-        for query in plan.search_queries[:3]:
-            try:
-                hits = search.search(query, limit=limit)
-            except Exception:
-                logger.debug("search failed for %r", query, exc_info=True)
-                continue
-            for hit in hits:
-                if hit.url and hit.url not in urls:
-                    urls.append(hit.url)
-            if len(urls) >= limit:
-                break
-        return urls[:limit]
-
     def _extract_facts(
         self,
         document: PageDocument,
         plan: ResearchPlan,
         page_id: Optional[int],
         source_ref: str,
+        model,
     ):
         extractor = FactExtractor(
-            client=self.llm,
+            client=model,
             enabled=settings.deep_llm_enabled and document.page_type != PageType.legal,
         )
         return extractor.extract(document, plan, page_id, source_ref)
@@ -469,6 +464,8 @@ class DeepResearchPipeline:
             citations=self.documents.citations_for_run(run_id),
             report_markdown=run.get("report_markdown") or "",
             coverage=coverage,
+            findings=coverage_data.get("findings", []),
+            gaps=coverage_data.get("gaps", []),
             pages=self.documents.pages_for_run(run_id),
             errors=[run["error"]] if run.get("error") else [],
             duration_s=coverage.duration_s,

@@ -14,6 +14,7 @@ from collections import defaultdict
 from typing import List, Optional, Sequence, Tuple
 
 from app.config import settings
+from app.research.brief import clean, rank, supported
 from app.research.models import ChatAnswer, Citation, ResearchSection
 from app.research.synthesis import (
     _query_terms,
@@ -83,6 +84,9 @@ class ResearchChat:
         if not sections:
             return self._not_covered(session_id, run_id, question)
 
+        picks = rank(question, sections, limit=top_k or settings.chat_top_k)
+        if picks:
+            sections = [ResearchSection(source_ref=p.ref, title=p.title, content=p.text) for p in picks]
         context = self._build_context(sections, citations)
         history = self._history(session_id, run_id)
         message = self._compose(question, context, history, citations)
@@ -100,7 +104,7 @@ class ResearchChat:
             citations=resolved,
             sources_used=len(sections),
             answerable=True,
-            provider=getattr(self.llm, "provider", "") or "demo",
+            provider=getattr(self.llm, "provider_name", "") or "extractive",
         )
         self._persist(session_id, "user", question)
         self._persist(session_id, "assistant", message, resolved)
@@ -299,7 +303,7 @@ class ResearchChat:
                 continue
             heading = section.heading or section.title or citation.title or citation.url
             body = re.sub(r"\s+", " ", section.content).strip()
-            block = f"[{section.source_ref}] {heading}\n{body}"
+            block = f"[{section.source_ref}] {clean(heading)}\n{clean(body)}"
             if used + len(block) > settings.chat_context_chars:
                 break
             blocks.append(block)
@@ -337,7 +341,13 @@ class ResearchChat:
             try:
                 answer = (self.llm.complete(_CHAT_SYSTEM, prompt) or "").strip()
                 if answer and "NO_ANSWER" not in answer.upper():
-                    return answer
+                    evidence = defaultdict(str)
+                    for block in context.split("\n\n"):
+                        match = re.match(r"\[(S\d+)\] (.*)", block, re.S)
+                        if match:
+                            evidence[match[1]] += " " + match[2]
+                    if supported(answer, evidence):
+                        return answer
                 if answer:
                     return self._extractive_answer(question, context, citations)
             except Exception:

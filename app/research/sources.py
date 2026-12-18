@@ -1,8 +1,7 @@
 """External source discovery.
 
 Topic research needs pages the crawler cannot reach by following links, so this
-module provides three interchangeable search backends plus a content-fetch
-fallback for pages that block us:
+module provides the web search adapters used by the discovery layer.
 
 1. ``DuckDuckGoSearch`` - keyless HTML endpoint, the zero-cost default.
 2. ``NullSearch``    - honest no-op used when search is unavailable.
@@ -63,8 +62,6 @@ class _DuckDuckGoParser(HTMLParser):
             self._in_result = True
             self._href = attr.get("href", "")
             self._text = []
-        elif tag == "a" and "result__snippet" in classes:
-            self._in_result = "snippet"
 
     def handle_endtag(self, tag):
         if tag == "a" and self._in_result is True:
@@ -92,7 +89,7 @@ class DuckDuckGoSearch(SearchBackend):
     name = "duckduckgo"
     available = True
 
-    def __init__(self, timeout: int = 20, max_chars: int = 600):
+    def __init__(self, timeout: int = 6, max_chars: int = 600):
         self.timeout = timeout
         self.max_chars = max_chars
 
@@ -110,6 +107,7 @@ class DuckDuckGoSearch(SearchBackend):
                     "Accept": "text/html",
                 },
                 timeout=self.timeout,
+                allow_redirects=False,
             )
         except Exception as exc:
             logger.info("duckduckgo search failed: %s", exc)

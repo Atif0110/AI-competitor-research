@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -68,7 +68,9 @@ class ResearchRequest(BaseModel):
     follow_external: bool = True
     use_search: bool = True
     extract_reviews: bool = True
-    use_llm: bool = True
+    use_llm: bool = False
+    summary_only: bool = False
+    search_scope: Literal["web", "papers"] = "web"
     extra_seeds: List[str] = Field(default_factory=list, max_length=20)
 
 
@@ -193,6 +195,9 @@ class ResearchCoverage(BaseModel):
     synthesis_duration_s: float = 0.0
     external_sources: int = 0
     search_queries: int = 0
+    abstracts: int = 0
+    notices: List[str] = Field(default_factory=list)
+    answer_method: str = "extractive"
     sections: int = 0
     facts: int = 0
     characters: int = 0

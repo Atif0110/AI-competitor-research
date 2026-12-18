@@ -1,9 +1,41 @@
-# AI Competitor Research
+# Folio
 
-Scope is an evidence-led research application with two related workflows:
+[Open the research workspace](https://ai-competitor-research-web.onrender.com/)
 
-- General research from a URL, several URLs, a topic, or a comparison question. It runs a bounded crawl, extracts claims and supporting passages, reports evidence gaps, and supports follow-up questions grounded in captured sources.
-- Company and product research that gathers offers and review evidence, validates extracted fields, compares saved observations across runs, and generates reports.
+Folio reads public sources, ranks passages against a question and links findings to the original pages. Research and follow-up chat default to zero model calls, even when model keys exist on the server. The workspace is shared. Use public information only.
+
+| Choose | How it gathers evidence |
+| --- | --- |
+| Web | Searches DuckDuckGo, prioritizes different hosts and checks Wikipedia for background. A Wikipedia-only answer is marked partial. |
+| Papers | Searches [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) journal abstracts and [arXiv](https://info.arxiv.org/help/api/user-manual.html) preprints concurrently. Records without abstracts are skipped. |
+| Links | Reads public pages or text PDFs. Additional discovery is off by default. Scans need OCR and long documents are subject to the character budget. |
+| Compare | Groups excerpts by named subject. Missing matches appear as gaps. |
+
+Open a citation to check a passage, ask a follow-up against the saved evidence, or save the report as Markdown. The separate competitor monitors use structured product extraction. Without a model key that workflow uses demo offers. Choose Research → Compare for live keyless comparisons.
+
+## Costs and limitations
+
+- No token purchase or model download is required for the default path. Keyless endpoints can throttle, block or return no results. Search queries go to the relevant discovery services. Links mode with expansion off avoids sending a search query.
+- The API defaults to `use_llm: false` on `/research/deep` and `/research/chat`. When the configured chain only contains Gemini or Groq, Options can request a single report summary from ranked excerpts. The client can retry or switch providers. Free quotas depend on the account. Keep billing disabled and omit all provider keys for zero model usage across the deployment. Set `DEEP_LLM_ENABLED=false` to disable generation for research and chat.
+- The optional summary must cite a known passage on each line. Numeric checks reject values missing from the cited evidence. These checks cannot establish whether the interpretation is correct. Failed checks fall back to excerpts.
+- The API and frontend deploy separately. Deploy the backend first when possible. Its `/health` response should include `deep_research.search_scopes` with both web and papers before running the new client.
+
+## Reproducing the paper ranker
+
+We trained a small pairwise logistic model on 1,992 abstracts from [SciTLDR-A](https://github.com/allenai/scitldr/tree/5ccad9c00a60ad75c9e04abf7f27d0f53f983b20/SciTLDR-Data/SciTLDR-A), from [Cachola et al., EMNLP Findings 2020](https://aclanthology.org/2020.findings-emnlp.428/). The model learns which sentence resembles a summary using title overlap, position, length and language cues. Only the learned weights ship with Folio. At query time the system combines that signal with BM25-style lexical relevance, then suppresses near-duplicates and prefers distinct sources.
+
+Run the command below with the original train.jsonl and test.jsonl files in the same directory.
+
+```bash
+python -m scripts.train_salience /path/to/SciTLDR-A
+```
+
+| Selection rule | Top sentence matched the supplied source label on the held-out test split |
+| --- | --- |
+| First sentence | 118 / 618 (19.1%) |
+| Trained sentence ranker alone | 251 / 618 (40.6%) |
+
+This measures agreement with the dataset's sentence labels on computer science abstracts. It does not measure end-to-end research accuracy, citation entailment or performance against another product.
 
 The React/Vite frontend talks to a FastAPI service. The API owns research, scraping, model calls, storage, reports, and scheduled work.
 
@@ -26,7 +58,7 @@ Deep research crawls pages in bounded concurrent batches and processes evidence 
 - HTTP requests and Playwright for page retrieval; Firecrawl is optional
 - Gemini, Groq, OpenAI, and Anthropic integrations when credentials are configured
 
-Provider credentials and internet access are optional for local tests. An actual research run may require search and model providers. Demo mode is explicit and does not provide live web evidence.
+Provider credentials and internet access are optional for local tests. Live research requires network access. The separate structured monitor uses demo data without provider credentials.
 
 ## Local development
 
@@ -43,7 +75,7 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-For an offline walkthrough, set `DEMO_MODE=true` before starting the API. Otherwise, configure provider credentials as needed. Do not put keys in frontend environment variables.
+For local research without model credentials, set `PUBLIC_WORKSPACE_MODE=true` and bind the server to localhost. Use `DEMO_MODE=true` for a simulated competitor walkthrough. Do not put keys in frontend environment variables.
 
 Start the API:
 
