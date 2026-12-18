@@ -225,7 +225,8 @@ def exercise_company(page, url):
             reads.append(job["status"])
             route.fulfill(json=job)
 
-    page.route("**/research/jobs**", research)
+    page.route("**/research/jobs", research)
+    page.route("**/research/jobs/*", research)
     page.goto(url + "#run")
     expect(page.locator(".run-preview")).to_be_visible()
     page.evaluate("document.fonts.ready")
