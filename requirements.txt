@@ -20,6 +20,8 @@ firecrawl>=0.0.16
 
 # RAG / vector store
 chromadb>=0.4.24
+# Chroma 1.5.9 uses Tokenizer.enable_truncation, removed in tokenizers 1.0.
+tokenizers==0.23.3
 
 # Optional production PostgreSQL backend
 psycopg[binary]>=3.2
