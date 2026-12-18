@@ -90,6 +90,7 @@ class ResearchPlan(BaseModel):
     subject: str = ""
     sub_questions: List[str] = Field(default_factory=list)
     search_queries: List[str] = Field(default_factory=list)
+    comparison: bool = False
     seed_urls: List[str] = Field(default_factory=list)
     page_types: List[PageType] = Field(default_factory=list)
     keywords: List[str] = Field(default_factory=list)
@@ -196,6 +197,8 @@ class ResearchCoverage(BaseModel):
     external_sources: int = 0
     search_queries: int = 0
     abstracts: int = 0
+    source_signals: dict[str, List[str]] = Field(default_factory=dict)
+    refinements: int = 0
     notices: List[str] = Field(default_factory=list)
     answer_method: str = "extractive"
     sections: int = 0

@@ -8,6 +8,7 @@ import './styles.css';
 import Home, { Wordmark } from './Home';
 import Sources from './Sources';
 import './desk.css';
+import { accessKey, Account, ActiveTasks, Progress } from './Workspace';
 import { ResearchDesk, SourceContext } from './ResearchDesk';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
@@ -50,6 +51,7 @@ async function api(path, options = {}) {
   const headers = {
     ...(fetchOptions.body ? { 'Content-Type': 'application/json' } : {}),
     ...(storedOwnerKey() ? { 'X-API-Key': storedOwnerKey() } : {}),
+    ...(accessKey && path.startsWith('/research') ? { Authorization: 'Bearer ' + accessKey, 'X-Folio-Private': '1' } : {}),
     ...(extraHeaders || {}),
   };
 
@@ -242,6 +244,8 @@ const sections = ['history', 'chat', 'run', 'monitors', 'signals', 'evidence', '
 function readRoute() {
   const path = import.meta.env.SSR ? '' : window.location.hash.slice(1);
   if (/^report\/[\w-]{1,80}$/.test(path)) return { page: 'deep', report: path.slice(7) };
+  if (/^job\/[\w-]{1,80}$/.test(path)) return { page: 'deep', job: path.slice(4) };
+  if (accessKey && ['monitors', 'run', 'signals', 'reports', 'evidence'].includes(path)) return { page: 'history' };
   const chat = path.match(/^chat\/([\w-]{1,80})(?:\/([\w-]{1,80}))?$/);
   if (chat) return { page: 'chat', run: chat[1] === 'latest' ? null : chat[1], session: chat[2] };
   if (desks.has(path)) return { page: 'home', mode: desks.get(path), anchor: 'desk' };
@@ -363,6 +367,7 @@ export function App() {
   };
 
   const openSavedRun = (run) => {
+    if (run.kind === 'deep' && run.status === 'running' && /^(web|pv)_/.test(run.run_id)) return navigate('job/' + run.run_id);
     if (run.kind === 'deep') return navigate('report/' + run.run_id);
     setRunId(run.run_id);
     navigate('run');
@@ -388,9 +393,9 @@ export function App() {
     { label: 'Competitive intelligence', items: [['monitors', 'Competitor monitors', 'pulse'], ['run', 'Compare companies', 'target'], ['signals', 'Market signals', 'pulse']] },
     { label: 'Library', items: [['evidence', 'Evidence', 'doc'], ['reports', 'Reports', 'doc']] },
     { label: 'Explore Folio', items: [['pricing', 'Pricing comparison', 'compare'], ['example', 'Sample brief', 'book'], ['how', 'How it works', 'layers'], ['services', 'Custom research', 'external']] },
-  ];
+  ].filter(group => !accessKey || ['Workspace', 'Explore Folio'].includes(group.label));
   const normalizedNavFilter = navFilter.trim().toLowerCase();
-  const pageTitle = report ? 'Research brief' : Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
+  const pageTitle = route.job ? 'Research in progress' : report ? 'Research brief' : Object.fromEntries(navGroups.flatMap((group) => group.items.map(([id, label]) => [id, label])))[page] || 'Research workspace';
   const navigate = (nextPage) => {
     const destination = nextPage === 'deep' ? 'research' : nextPage;
     if (window.location.hash === '#' + destination) setRoute(readRoute());
@@ -448,7 +453,7 @@ export function App() {
           <div className={`workspace-service${online ? ' is-online' : health?.status === 'error' ? ' is-offline' : ''}`} aria-live="polite">
             <span className="connection-dot" /><span><strong>{online ? 'Service ready' : health?.status === 'error' ? 'Service offline' : 'Connecting'}</strong><small>Research API</small></span>
           </div>
-          <span className="workspace-local-note">{health?.public_workspace ? 'Shared workspace' : 'Evidence saved to your workspace'}</span>
+          <span className="workspace-local-note">{accessKey ? 'Private workspace' : health?.public_workspace ? 'Shared workspace' : 'Evidence saved to your workspace'}</span>
         </div>
       </aside>
       </dialog>
@@ -461,6 +466,7 @@ export function App() {
           <a href="#pricing">Sample brief</a>
         </nav>
         <a className="open-desk" href="#services">Custom research <Icon name="arrow" size={17}/></a>
+        {(accessKey || health?.deep_research?.private_accounts) && <Account api={api} Icon={Icon}/>}
         <button className="tool-drawer" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen(true)}>
           <Icon name="menu" size={21}/><span>All tools</span>
         </button>
@@ -484,7 +490,8 @@ export function App() {
             </div>
           )}
 
-          {online && health?.public_workspace && page !== 'home' && (
+          {online && accessKey && page !== 'home' && <p className="private-note">Private workspace · Your key is required to open saved briefs and chats.</p>}
+          {online && !accessKey && health?.public_workspace && page !== 'home' && (
             <div className="workspace-notice public-note" role="note">
               <Icon name="alert" size={16} />
               <div><strong>Public workspace.</strong> Anyone can see saved research and chats. Keep confidential information out.</div>
@@ -499,11 +506,11 @@ export function App() {
           )}
 
           {page === 'monitors' && <Monitors health={health} onStart={startRun} onOpenRun={openSavedRun} onRetry={loadHealth} />}
-          {page === 'history' && <ResearchHistory onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
+          {page === 'history' && <ResearchHistory background={health?.deep_research?.background_jobs} onOpenRun={openSavedRun} onOpenChat={openSavedChat} notify={setToast} />}
           {page === 'run' && <CompetitiveRun onStart={startRun} runId={runId} onClearRun={clearCurrentRun} onViewEvidence={() => navigate('evidence')} onAsk={askAboutRun} notify={setToast} />}
           {page === 'home' && (
             <Home Icon={Icon}>
-              <ResearchDesk key={draft} api={api} Icon={Icon} health={health} notify={setToast}
+              <ResearchDesk privateMode={Boolean(accessKey)} key={draft} api={api} Icon={Icon} health={health} notify={setToast}
                 mode={deskMode} exampleQuestion={route.example} people={route.people}
                 onMode={mode => {
                   const path = [...desks].find(([, value]) => value === mode)[0];
@@ -511,11 +518,17 @@ export function App() {
                   setDeskMode(mode);
                 }}
                 onResult={data => {
+                  if (data.job_id) {
+                    if (data.cached) setToast('Opened the same research from the last five minutes. Choose Fresh search in Options to refresh it.');
+                    navigate((data.cached ? 'report/' : 'job/') + data.job_id);
+                    return;
+                  }
                   setDeepRun(data);
                   navigate('report/' + data.run_id);
                 }} />
             </Home>
           )}
+          {route.job && <Progress id={route.job} key={route.job} api={api}/>}
           {report && (result
             ? <DeepResearch key={report} result={result} onChat={() => askAboutRun(report)} notify={setToast} />
             : loadError
@@ -1032,7 +1045,7 @@ function requireList(value) {
   return value;
 }
 
-function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
+function ResearchHistory({ background, onOpenRun, onOpenChat, notify }) {
   const [tab, setTab] = useState('runs');
   const [runs, setRuns] = useState([]);
   const [chats, setChats] = useState([]);
@@ -1040,6 +1053,7 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const refreshHistory = React.useCallback(() => setRefreshKey(n => n + 1), []);
 
   useEffect(() => {
     let live = true;
@@ -1073,6 +1087,7 @@ function ResearchHistory({ onOpenRun, onOpenChat, notify }) {
         lede="Every saved run and conversation in one place. Reopen a run to inspect its evidence, or return to a chat and carry on where you left off."
         actions={<button className="btn-ghost" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading}><Icon name="refresh" size={14} /> Refresh archive</button>}
       />
+      {background && <ActiveTasks api={api} onFinish={refreshHistory}/>}
       <section className="history-archive panel">
         <div className="archive-toolbar">
           <div className="archive-tabs" role="tablist" aria-label="History type">
@@ -1486,7 +1501,7 @@ function DeepResearch({ result, onChat, notify }) {
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      notify('Brief link copied.');
+      notify(accessKey ? 'Private link copied. It only opens with your workspace key.' : 'Brief link copied.');
     } catch {
       notify('Copy the link from your browser’s address bar to share this brief.');
     }
@@ -2237,6 +2252,6 @@ function Inline({ text }) {
 
 if (!import.meta.env.SSR) {
   const root = document.getElementById('root');
-  if (root.hasChildNodes() && !window.location.hash) hydrateRoot(root, <App />);
+  if (root.hasChildNodes() && !window.location.hash && !accessKey) hydrateRoot(root, <App />);
   else createRoot(root).render(<App />);
 }

@@ -15,6 +15,7 @@ Design rules that matter for reliability:
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
@@ -238,6 +239,49 @@ class DeepResearchPipeline:
                 max_depth=budget.max_depth,
             )
 
+            refinements = 0
+
+            def refine():
+                from app.research.brief import rank
+                from app.research.quality import conflicts
+
+                nonlocal refinements
+                picks = rank(plan.objective, result.sections)
+                hosts = {urlparse(s.url).hostname for s in result.sections
+                         if any(s.source_ref == p.ref for p in picks)}
+                missing = None
+                if plan.comparison:
+                    for subject in [plan.subject, *request.competitors]:
+                        pattern = re.compile(r"(?<!\w)" + re.escape(subject) + r"(?!\w)", re.I)
+                        if not any(pattern.search(p.title + " " + p.text) for p in picks):
+                            missing = subject
+                            break
+                if missing:
+                    reason = "a comparison subject was missing"
+                elif any(conflicts(picks)):
+                    reason = "figures differed"
+                elif len(hosts) < 2:
+                    reason = "fewer than two sites provided relevant passages"
+                else:
+                    return []
+                # Never pass scraped text back to a search engine.
+                query = f"{missing or ''} {plan.objective[:240]} primary source data".strip()
+                self._progress("refining", run_id=run_id)
+                refinements += 1
+                discovery.attempts.append(search.name)
+                discovery.notices.append(f"Ran a follow-up search because {reason}.")
+                try:
+                    hits = search.search(query, 5)
+                    urls = [hit.url for hit in hits if hit.url not in seed_urls]
+                    return sorted(urls, key=lambda url: urlparse(url).hostname in hosts)
+                except Exception:
+                    discovery.notices.append("Follow-up search unavailable. Kept the original sources.")
+                    return []
+
+            if (request.use_search and search.available and request.search_scope == "web"
+                    and request.mode != ResearchMode.url and budget.max_pages > max(1, len(plan.seed_urls))):
+                crawler.refine = refine
+
             outcome = crawler.crawl(
                 seed_urls,
                 plan,
@@ -276,6 +320,7 @@ class DeepResearchPipeline:
                 extraction_duration_s=round(extraction_duration, 3),
                 external_sources=outcome.external_used,
                 search_queries=len(discovery.attempts),
+                refinements=refinements,
                 abstracts=sum(p.origin == "abstract" for p in outcome.fetched),
                 notices=discovery.notices,
                 sections=len(result.sections),
@@ -290,6 +335,7 @@ class DeepResearchPipeline:
             result.citations = self.documents.citations_for_run(run_id)
             result.pages = self.documents.pages_for_run(run_id)
 
+            self._progress("synthesizing", run_id=run_id)
             synthesis_started = time.monotonic()
             synthesis = synthesize(result, client=model)
             result.coverage.synthesis_duration_s = round(

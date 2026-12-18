@@ -14,7 +14,7 @@ const PROMPTS = [
 
 const SourceContext = React.createContext({});
 
-function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResult, notify, health }) {
+function ResearchDesk({ privateMode, api, Icon, mode, exampleQuestion, people, onMode, onResult, notify, health }) {
   const [question, setQuestion] = useState('');
   const [directLinks, setDirectLinks] = useState('');
   const [extraLinks, setExtraLinks] = useState('');
@@ -24,6 +24,7 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
   const [pages, setPages] = useState(4);
   const [expand, setExpand] = useState(false);
   const [summary, setSummary] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const [options, setOptions] = useState(false);
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -46,7 +47,8 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
   }, [exampleQuestion, people]);
 
   const max = health?.deep_research?.max_pages || 4;
-  const ready = health?.status === 'ok' && Boolean(health.deep_research?.search_scopes?.includes('papers'));
+  const background = health?.deep_research?.background_jobs;
+  const ready = (!privateMode || (background && health?.deep_research?.private_accounts)) && health?.status === 'ok' && Boolean(health.deep_research?.search_scopes?.includes('papers'));
   const search = health?.deep_research?.search !== false;
   const canSummarize = ready && health.deep_research.enabled &&
     ['gemini', 'groq'].includes(health.active_llm_provider) &&
@@ -92,7 +94,7 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
     setBusy(true);
     setElapsed(0);
     try {
-      const data = await api('/research/deep', {
+      const data = await api(background ? '/research/tasks' : '/research/deep', {
         method: 'POST',
         body: JSON.stringify({
           mode: direct ? 'url' : comparison ? 'compare' : 'topic',
@@ -103,13 +105,14 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
           question: ask,
           max_pages: budget,
           max_depth: direct && !expand || mode === 'papers' ? 0 : Math.min(health.deep_research.max_depth ?? 1, 2),
+          ...(background ? { fresh } : {}),
           use_search: search && (!direct || expand),
           search_scope: mode === 'papers' ? 'papers' : 'web',
           use_llm: Boolean(summary && canSummarize),
         }),
       });
       if (mounted.current) onResult(data);
-      else notify('Your research finished. Open History to read the brief.');
+      else notify('Open History to check your research.');
     } catch (error) {
       notify(error.message);
     } finally {
@@ -151,6 +154,7 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
               <input type="range" min="1" max={max} value={Math.min(pages, max)} onChange={e => setPages(Number(e.target.value))} />
             </label>
             {mode === 'url' && <label><input type="checkbox" checked={expand} onChange={e => setExpand(e.target.checked)} /> Follow links and search for additional sources</label>}
+            {background && <label><input type="checkbox" checked={fresh} onChange={e => setFresh(e.target.checked)} /> Fresh search · Skip saved results from the last five minutes</label>}
             {canSummarize && <label><input type="checkbox" checked={summary} onChange={e => setSummary(e.target.checked)} /> Add an AI summary using the server’s model quota</label>}
           </div>}
           <div className="compose-actions">
@@ -166,14 +170,15 @@ function ResearchDesk({ api, Icon, mode, exampleQuestion, people, onMode, onResu
         </fieldset>
       </form>
       <div className="desk-meta" role="status">
-        {busy ? 'Gathering sources and checking passages. Keep this page open.' :
+        {busy && background ? 'Submitting research…' : busy ? 'Gathering sources and checking passages. Keep this page open.' :
           !health ? 'Connecting to the research service…' :
           !ready ? 'Research is unavailable. Check the connection and try again.' :
           summary && canSummarize ? 'AI summary enabled. This uses the server’s model quota.' :
           mode === 'papers' ? 'Searches Crossref and arXiv abstracts. Use Links for full PDFs.' :
           mode === 'url' && !expand ? 'Only the links you provide will be read.' :
           'Uses source excerpts without AI tokens.'}
-        {health?.public_workspace && <span>Public workspace. Only enter information you can share.</span>}
+        {privateMode ? <span>Private history · Search providers receive your queries.</span> :
+          health?.public_workspace && <span>Public workspace. Only enter information you can share.{health?.deep_research?.private_accounts && ' Sign in for private history.'}</span>}
       </div>
       {!busy && <section className="inspiration">
         <h2>Try a question</h2>

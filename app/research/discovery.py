@@ -159,16 +159,17 @@ def discover(plan: ResearchPlan, backend, scope: str, limit: int) -> Discovery:
         return out
 
     # Interleave distinct queries, then prefer the first result from each host.
-    batches = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    if not plan.comparison and queries:
+        # Look for counter-evidence alongside the primary question.
+        queries = [queries[0], compact + " limitations independent evidence"]
+    branches = (queries or [focus])[:min(limit, 5 if plan.comparison else 2)]
+    with ThreadPoolExecutor(max_workers=3) as pool:
         background = None
-        if backend.name == "duckduckgo" and not plan.seed_urls:
+        if backend.name == "duckduckgo" and not plan.seed_urls and not plan.comparison:
             background = pool.submit(attempt, "Wikipedia", wikipedia, compact, min(4, limit))
-        for query in (queries or [focus])[:2]:
-            hits = attempt(backend.name, backend.search, query, min(12, limit + 2))
-            batches.append([hit.url for hit in hits])
-            if len(hits) >= limit:
-                break
+        jobs = [pool.submit(attempt, backend.name, backend.search, query, min(12, limit + 2))
+                for query in branches]
+        batches = [[hit.url for hit in job.result()] for job in jobs]
         intros = background.result() if background else []
     hosts, later = set(), []
     for group in zip_longest(*batches):

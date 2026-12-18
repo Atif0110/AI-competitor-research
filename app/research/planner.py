@@ -136,6 +136,7 @@ def build_plan(
 
     plan = ResearchPlan(
         objective=objective,
+        comparison=request.mode == ResearchMode.compare,
         subject=_subject_for(request, (llm_plan.subject if llm_plan else "")),
         sub_questions=llm_plan.sub_questions if llm_plan else [],
         search_queries=llm_plan.search_queries if llm_plan else [],
@@ -156,9 +157,14 @@ def build_plan(
     if not plan.search_queries and request.mode == ResearchMode.topic:
         plan.search_queries = _deterministic_queries(plan.subject, objective, plan.keywords)
     elif not plan.search_queries and request.mode == ResearchMode.compare:
+        subjects = [plan.subject, *request.competitors[:4]]
+        focus = request.question
+        for name in subjects:
+            focus = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ", focus, flags=re.I)
+        terms = [t for t in tokenize(focus) if t not in {"compare", "versus"}]
+        aspect = " ".join(terms[:10]) or "features pricing"
         plan.search_queries = _clean_list(
-            [f"{plan.subject} {competitor} {request.question}".strip() for competitor in request.competitors[:5]],
-            6,
+            [f"{name} {aspect}" for name in subjects] + [f"{' vs '.join(subjects)} {aspect}"], 6
         )
     elif not plan.search_queries and request.mode == ResearchMode.url:
         host = urlparse(request.url or "").netloc

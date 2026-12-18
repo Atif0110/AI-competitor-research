@@ -38,6 +38,8 @@ export default function Sources({ result, Icon }) {
           placeholder="Find a phrase, title or source…" onChange={event => setQuery(event.target.value)}/>
       </label>
       <p role="status">{matches.length} of {sources.length} sources · Searches text saved with this brief</p>
+      {Object.keys(result.coverage?.source_signals || {}).length > 0 &&
+        <p>One point each for a title, an institutional domain or research identifier, a dated heading and a quoted passage. These checks cannot verify accuracy.</p>}
       {matches.map(source => (
         <article key={source.ref}>
           <a href={source.url} target="_blank" rel="noreferrer">
@@ -45,6 +47,12 @@ export default function Sources({ result, Icon }) {
             <span>{source.title || source.url}<small>{source.heading || source.url}</small></span>
             <Icon name="external" size={17}/>
           </a>
+          {result.coverage?.source_signals?.[source.ref] && (
+            <p className="source-checks">
+              <b>Source signals · {result.coverage.source_signals[source.ref].length}/4</b>
+              {' '}{result.coverage.source_signals[source.ref].join(' · ')}
+            </p>
+          )}
           {source.passages.length > 0 && (
             <details key={term ? 'matching' : 'all'} open={Boolean(term)}>
               <summary>Saved passages ({source.passages.length})</summary>

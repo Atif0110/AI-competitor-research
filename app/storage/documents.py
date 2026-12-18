@@ -33,6 +33,7 @@ from app.research.models import (
     ResearchStatus,
 )
 from app.schemas import Region
+from app.research.workspace import SCHEMA, SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ class DocumentStore:
     # ------------------------------------------------------------------
     def _init_sqlite(self) -> None:
         with self._connect() as conn:
-            conn.executescript(_SQLITE_SCHEMA)
+            conn.executescript(_SQLITE_SCHEMA + SCHEMA)
             self._fts = False
             try:
                 conn.executescript(_FTS_SCHEMA)
@@ -214,6 +215,7 @@ class DocumentStore:
         import psycopg
 
         with psycopg.connect(self._url) as conn:
+            conn.execute(SCHEMA)
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
             conn.execute(
                 """
@@ -286,6 +288,8 @@ class DocumentStore:
         return conn.execute(sql, params)
 
     def _json_load(self, value, default):
+        if isinstance(value, (dict, list)):
+            return value
         if value in (None, ""):
             return default
         try:
@@ -360,7 +364,7 @@ class DocumentStore:
         data["coverage"] = self._json_load(data.get("coverage"), {})
         return data
 
-    def list_runs(self, limit: int = 25) -> List[dict]:
+    def list_runs(self, limit: int = 25, *, owner: str = "") -> List[dict]:
         # ``rowid`` only exists in SQLite; PostgreSQL orders by the stored
         # timestamp and run_id instead.
         order = (
@@ -371,8 +375,8 @@ class DocumentStore:
         with self._connect() as conn:
             rows = self._execute(
                 conn,
-                f"SELECT * FROM research_runs ORDER BY {order} LIMIT ?",
-                (limit,),
+                "SELECT * FROM research_runs WHERE " + SCOPE.format(table="research_runs") + f" ORDER BY {order} LIMIT ?",
+                (owner, limit),
             ).fetchall()
         out = []
         for row in rows:
@@ -741,7 +745,7 @@ class DocumentStore:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_sessions(self, run_id: Optional[str] = None, limit: int = 25) -> List[dict]:
+    def list_sessions(self, run_id: Optional[str] = None, limit: int = 25, *, owner: str = "") -> List[dict]:
         with self._connect() as conn:
             fields = (
                 "SELECT cs.*, "
@@ -749,18 +753,14 @@ class DocumentStore:
                 "(SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS message_count "
                 "FROM chat_sessions cs "
             )
+            condition = SCOPE.format(table="cs")
+            params = (owner, limit)
             if run_id:
-                rows = self._execute(
-                    conn,
-                    fields + "WHERE cs.run_id = ? ORDER BY cs.updated_at DESC LIMIT ?",
-                    (run_id, limit),
-                ).fetchall()
-            else:
-                rows = self._execute(
-                    conn,
-                    fields + "ORDER BY cs.updated_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+                condition += " AND cs.run_id = ?"
+                params = (owner, run_id, limit)
+            rows = self._execute(
+                conn, fields + "WHERE " + condition + " ORDER BY cs.updated_at DESC LIMIT ?", params
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def delete_session(self, session_id: str) -> bool:

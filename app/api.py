@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 
@@ -24,6 +25,7 @@ from fastapi.responses import JSONResponse
 from app.analysis.insights import InsightsEngine
 from app.config import settings
 from app.orchestrator import Pipeline
+from app.research.workspace import ResearchWorkers, Workspace
 from app.schemas import Competitor, CompetitorTarget, PipelineResult, Region
 from app.storage.db import OfferStore
 from app.storage.vector import ReviewStore
@@ -63,6 +65,7 @@ class DeepResearchRequest(BaseModel):
     use_search: bool = True
     use_llm: bool = False
     search_scope: Literal["web", "papers"] = "web"
+    fresh: bool = False
 
     @field_validator("url")
     @classmethod
@@ -156,6 +159,7 @@ def _require_public_research_or_api_key(
     path = request.url.path
     public_write = request.method == "POST" and path in {
         "/research", "/research/jobs", "/research/deep", "/research/chat",
+        "/research/tasks", "/accounts", "/accounts/check",
     }
     public_job_read = request.method == "GET" and path.startswith("/research/jobs/")
     if public_fetch_guard_enabled() and (public_write or public_job_read):
@@ -190,7 +194,7 @@ def _research_rate_limit(request: Request) -> None:
     if public_fetch_guard_enabled():
         # Bound anonymous hosted usage even when the shared deployment key is
         # disabled. New crawls are costly; chat requests receive a separate cap.
-        group = "chat" if path == "/research/chat" else "research"
+        group = "account" if path.startswith("/accounts") else "chat" if path == "/research/chat" else "research"
         minute_cap = 12 if group == "chat" else 2
         hour_cap = 40 if group == "chat" else 12
         key = f"{group}:{ip}"
@@ -404,6 +408,24 @@ def _deep_pipeline():
     return _deep_pipeline_instance
 
 
+def _owner(authorization: Optional[str] = Header(default=None),
+           x_folio_private: Optional[str] = Header(default=None)) -> str:
+    if authorization is None and x_folio_private:
+        raise HTTPException(401, "Workspace key missing")
+    if authorization is None:
+        return ""
+    scheme, _, token = authorization.partition(" ")
+    owner = Workspace(_deep_pipeline().documents).authenticate(token) if scheme.lower() == "bearer" else None
+    if not owner:
+        raise HTTPException(401, "Invalid private workspace key")
+    return owner
+
+
+def _require_run(documents, run_id, owner):
+    if not is_safe_run_id(run_id) or not Workspace(documents).owns(run_id, owner):
+        raise HTTPException(404, "Research not found in this workspace")
+
+
 def create_app():
     from fastapi import FastAPI
     from fastapi.responses import FileResponse
@@ -416,7 +438,20 @@ def create_app():
     if settings.api_key_required and not settings.public_workspace_mode and not settings.demo_mode and not settings.api_key:
         logger.error("API_KEY_REQUIRED=true but API_KEY is missing; live service will reject protected endpoints")
 
-    app = FastAPI(title=settings.app_name, version="5.0.0", docs_url="/docs", redoc_url="/redoc")
+    workers = ResearchWorkers(_deep_pipeline)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        # Initialize the shared database once before the claim loops start.
+        _deep_pipeline()
+        workers.start()
+        try:
+            yield
+        finally:
+            workers.close()
+
+    app = FastAPI(title=settings.app_name, version="5.1.0", docs_url="/docs",
+                  redoc_url="/redoc", lifespan=lifespan)
 
     @app.middleware("http")
     async def require_auth_for_private_reads(request: Request, call_next):
@@ -435,7 +470,15 @@ def create_app():
                     status_code=exc.status_code,
                     content={"detail": exc.detail},
                 )
-        return await call_next(request)
+        if (("authorization" in request.headers or "x-folio-private" in request.headers)
+                and request.method == "POST"
+                and request.url.path.rstrip("/") in {"/research", "/research/jobs"}):
+            return JSONResponse(status_code=409, content={"detail": "Use the private research desk for comparisons."})
+        response = await call_next(request)
+        if request.url.path.startswith(("/research", "/accounts")):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers.append("Vary", "Authorization")
+        return response
 
     app.add_middleware(
         CORSMiddleware,
@@ -479,6 +522,8 @@ def create_app():
                 "max_depth": settings.deep_max_depth,
                 "search": settings.deep_search_enabled,
                 "search_scopes": ["web", "papers"],
+                "background_jobs": True,
+                "private_accounts": True,
                 "chat": {
                     "top_k": settings.chat_top_k,
                     "min_relevance": settings.chat_min_relevance,
@@ -542,8 +587,18 @@ def create_app():
     # ------------------------------------------------------------------
     # deep research (url / topic / compare)
     # ------------------------------------------------------------------
-    @app.post("/research/deep", dependencies=[Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
-    def deep_research(payload: DeepResearchRequest):
+    @app.post("/accounts", status_code=201, dependencies=[
+        Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
+    def new_account():
+        return {"key": Workspace(_deep_pipeline().documents).create()}
+
+    @app.post("/accounts/check", dependencies=[Depends(_require_public_research_or_api_key)])
+    def check_account(owner: str = Depends(_owner)):
+        if not owner:
+            raise HTTPException(401, "Workspace key required")
+        return {"private": True}
+
+    def validated_research(payload):
         from app.research.models import ResearchMode, ResearchRequest
 
         if public_fetch_guard_enabled():
@@ -576,7 +631,38 @@ def create_app():
             use_search=payload.use_search,
             use_llm=payload.use_llm,
             extra_seeds=payload.source_urls,
+            extract_reviews=False,
         )
+        return request
+
+    @app.post("/research/tasks", status_code=202, dependencies=[
+        Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
+    def enqueue_research(payload: DeepResearchRequest, owner: str = Depends(_owner)):
+        request = validated_research(payload)
+        queue = Workspace(_deep_pipeline().documents)
+        try:
+            job, cached = queue.enqueue(request, owner, payload.fresh)
+        except OverflowError:
+            raise HTTPException(503, "Research queue is full. Please retry in a minute.")
+        workers.wake.set()
+        return {"job_id": job, "cached": cached}
+
+    @app.get("/research/tasks")
+    def active_tasks(owner: str = Depends(_owner)):
+        return Workspace(_deep_pipeline().documents).active(owner)
+
+    @app.get("/research/tasks/{job_id}")
+    def task_status(job_id: str, owner: str = Depends(_owner)):
+        task = Workspace(_deep_pipeline().documents).status(job_id, owner)
+        if not task:
+            raise HTTPException(404, "Task not found in this workspace")
+        return task
+
+    @app.post("/research/deep", dependencies=[Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
+    def deep_research(payload: DeepResearchRequest, owner: str = Depends(_owner)):
+        if owner:
+            raise HTTPException(409, "Submit private research through /research/tasks")
+        request = validated_research(payload)
         try:
             result = _deep_pipeline().run(request)
         except Exception:
@@ -586,14 +672,15 @@ def create_app():
         return json.loads(result.model_dump_json())
 
     @app.get("/research/deep/runs")
-    def deep_research_runs(limit: int = 25):
+    def deep_research_runs(limit: int = 25, owner: str = Depends(_owner)):
         limit = max(1, min(limit, 500))
-        return _deep_pipeline().documents.list_runs(limit=limit)
+        return _deep_pipeline().documents.list_runs(limit=limit, owner=owner)
 
     @app.get("/research/deep/runs/{run_id}")
-    def deep_research_run(run_id: str):
+    def deep_research_run(run_id: str, owner: str = Depends(_owner)):
         if not is_safe_run_id(run_id):
             raise HTTPException(status_code=422, detail="invalid run_id")
+        _require_run(_deep_pipeline().documents, run_id, owner)
         result = _deep_pipeline().load(run_id)
         if result is None:
             raise HTTPException(status_code=404, detail="research run not found")
@@ -602,17 +689,34 @@ def create_app():
     # NOTE: literal /research/chat paths are declared before the parameterised
     # routes below so "chat" is never read as a session_id.
     @app.post("/research/chat", dependencies=[Depends(_require_public_research_or_api_key), Depends(_research_rate_limit)])
-    def research_chat(payload: ChatRequest):
+    def research_chat(payload: ChatRequest, owner: str = Depends(_owner)):
         from app.research.chat import ResearchChat
 
         documents = _deep_pipeline().documents
-        stored_run = documents.get_run(payload.run_id) if payload.run_id else None
+        if payload.session_id:
+            session = documents.get_session(payload.session_id)
+            if session:
+                bound = session.get("run_id")
+                if not bound or (payload.run_id and bound != payload.run_id):
+                    raise HTTPException(404, "Conversation not found for this research")
+                payload.run_id = bound
+            elif owner:
+                raise HTTPException(404, "Conversation not found")
+        if not payload.run_id:
+            recent = documents.list_runs(limit=1, owner=owner)
+            if not recent:
+                raise HTTPException(404, "Start research in this workspace first")
+            payload.run_id = recent[0]["run_id"]
+        _require_run(documents, payload.run_id, owner)
+        stored_run = documents.get_run(payload.run_id)
+        if owner and not stored_run:
+            raise HTTPException(404, "Research not ready")
         competitive_index_incomplete = bool(
             stored_run
             and stored_run.get("mode") == "compare"
             and not (stored_run.get("coverage") or {}).get("competitive_indexed")
         )
-        if payload.run_id and (not stored_run or competitive_index_incomplete):
+        if not owner and payload.run_id and (not stored_run or competitive_index_incomplete):
             job = _store.get_job(payload.run_id) or {}
             metrics = next((item for item in _store.recent_runs(limit=100) if item.get("run_id") == payload.run_id), None)
             if job or metrics:
@@ -636,10 +740,10 @@ def create_app():
         return json.loads(answer.model_dump_json())
 
     @app.get("/research/chats")
-    def research_chats(limit: int = 100):
+    def research_chats(limit: int = 100, owner: str = Depends(_owner)):
         """List saved conversations so a user can reopen and continue them."""
         documents = _deep_pipeline().documents
-        sessions = documents.list_sessions(limit=max(1, min(limit, 500)))
+        sessions = documents.list_sessions(limit=max(1, min(limit, 500)), owner=owner)
         return [{
             "session_id": session["id"],
             "run_id": session.get("run_id"),
@@ -651,13 +755,14 @@ def create_app():
         } for session in sessions]
 
     @app.get("/research/chat/{session_id}")
-    def research_chat_history(session_id: str, limit: int = 100):
+    def research_chat_history(session_id: str, limit: int = 100, owner: str = Depends(_owner)):
         if not is_safe_run_id(session_id):
             raise HTTPException(status_code=422, detail="invalid session_id")
         documents = _deep_pipeline().documents
         session = documents.get_session(session_id)
         if not session:
             raise HTTPException(status_code=404, detail="chat session not found")
+        _require_run(documents, session.get("run_id") or "", owner)
         return {
             "session_id": session_id,
             "run_id": session.get("run_id"),
@@ -763,11 +868,11 @@ def create_app():
         return _store.aggregate_metrics()
 
     @app.get("/research/runs")
-    def research_runs(limit: int = 25):
+    def research_runs(limit: int = 25, owner: str = Depends(_owner)):
         """Compact, durable history across the two existing research paths."""
         limit = max(1, min(limit, 500))
         unique = {}
-        for job in _store.recent_jobs(limit=limit):
+        for job in ([] if owner else _store.recent_jobs(limit=limit)):
             if job.get("status") in {"queued", "running", "failed", "interrupted", "completed"}:
                 target = job.get("target") or {}
                 result = job.get("result") or {}
@@ -781,7 +886,7 @@ def create_app():
                     "offers_captured": result.get("offers_captured", _store.count(run_id=job.get("job_id"))),
                 }
                 unique[("competitive", job.get("job_id"))] = job_run
-        for metrics in _store.recent_runs(limit=limit):
+        for metrics in ([] if owner else _store.recent_runs(limit=limit)):
             run = {
                 "run_id": metrics["run_id"], "kind": "competitive", "status": "completed",
                 "title": metrics.get("target_company") or "Competitive research",
@@ -796,7 +901,8 @@ def create_app():
             else:
                 unique[key] = run
         try:
-            for run in _deep_pipeline().documents.list_runs(limit=limit):
+            documents = _deep_pipeline().documents
+            for run in documents.list_runs(limit=limit, **({"owner": owner} if owner else {})):
                 coverage = run.get("coverage") or {}
                 if coverage.get("competitive_indexed"):
                     continue

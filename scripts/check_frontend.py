@@ -122,6 +122,54 @@ def exercise(page, url):
             expect(page.locator(selector)).to_be_visible()
             page.evaluate("document.fonts.ready")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, path)
+    # Switch the same build from the legacy API to background research.
+    deep = dict(HEALTH["deep_research"], private_accounts=True, background_jobs=True)
+    page.route("**/health", lambda route: route.fulfill(json=dict(HEALTH, deep_research=deep)))
+    key = "folio_" + "a" * 43
+    page.route("**/accounts", lambda route: route.fulfill(json={"key": key}))
+    page.route("**/accounts/check", lambda route: route.fulfill(
+        json={"private": route.request.headers.get("authorization") == "Bearer " + key}))
+    checks = []
+
+    def private_research(route):
+        request = route.request
+        checks.append(request.headers.get("authorization"))
+        if request.method == "POST":
+            assert request.post_data_json["fresh"] and not request.post_data_json["use_llm"]
+            route.fulfill(status=202, json={"job_id": "test123", "cached": False})
+        elif "/tasks/" in request.url:
+            route.fulfill(json={"status": "running" if len(checks) == 2 else "completed",
+                                "stage": "refining", "pages": 1})
+        else:
+            route.fulfill(json=REPORT)
+
+    page.route("**/research/**", private_research)
+    page.goto(url + "#research")
+    page.reload()
+    for width in (320, 390, 768, 900, 1024, 1366):
+        page.set_viewport_size({"width": width, "height": 850})
+        expect(page.locator(".account-control")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+    page.set_viewport_size({"width": 390, "height": 820})
+    page.locator(".account-control").click()
+    page.get_by_text("Create workspace").click()
+    expect(page.locator(".account-panel input")).to_have_value(key)
+    page.get_by_text("I saved my key", exact=False).click()
+    expect(page.locator(".account-control")).to_have_text("Private")
+    expect(page.locator(".desk-meta")).to_contain_text("Private history")
+    page.locator(".ask").fill("Tree cover")
+    page.locator(".open-options").click()
+    page.get_by_label("Fresh search", exact=False).check()
+    page.locator(".submit-research").click()
+    expect(page.locator(".job-card")).to_contain_text("Checking gaps")
+    page.reload()
+    expect(page.locator(".brief h1")).to_have_text("Test brief")
+    assert len(checks) == 4 and all(header == "Bearer " + key for header in checks), checks
+    assert key not in page.url
+    page.locator(".account-control").click()
+    page.get_by_text("Sign out", exact=True).click()
+    expect(page.locator(".account-control")).to_have_text("Sign in")
+    expect(page.locator(".desk-meta")).to_contain_text("Public workspace")
     assert not errors, errors
 
 

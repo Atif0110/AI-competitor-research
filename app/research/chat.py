@@ -14,7 +14,8 @@ from collections import defaultdict
 from typing import List, Optional, Sequence, Tuple
 
 from app.config import settings
-from app.research.brief import clean, rank, supported
+from app.research.brief import clean, keywords, rank, supported
+from app.research.quality import concepts
 from app.research.models import ChatAnswer, Citation, ResearchSection
 from app.research.synthesis import (
     _query_terms,
@@ -277,6 +278,14 @@ class ResearchChat:
         except Exception:
             logger.debug("section search failed", exc_info=True)
             hits = []
+        intent = concepts(keywords(question))
+        if intent:
+            # Search the same run for paraphrases even when FTS found a weak literal hit.
+            extra = rank(question, self.documents.sections_for_run(run_id), limit=k)
+            passages = [ResearchSection(source_ref=p.ref, title=p.title, content=p.text) for p in extra
+                        if concepts(p.terms) & intent]
+            hits = [(section, len(concepts(keywords(section.content)) & intent) / len(intent))
+                    for section in passages] + hits
         if not hits:
             hits = self.documents.search_facts_query(run_id, question, k=k)
 
@@ -420,8 +429,9 @@ def _covers(question: str, context: str, threshold: Optional[float] = None) -> b
         return bool(context.strip())
     limit = settings.chat_min_coverage if threshold is None else threshold
     haystack = re.sub(r"\s+", " ", context or "").lower()
+    meaning = concepts(keywords(haystack))
     hits = sum(
-        1 for term in terms if any(form in haystack for form in _variants(term))
+        1 for term in terms if concepts([term]) & meaning or any(form in haystack for form in _variants(term))
     )
     return hits / len(terms) >= limit
 

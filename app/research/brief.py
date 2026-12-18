@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from app.research.models import ResearchGap
+from app.research.quality import concepts, conflicts, consistent_claim, similarity, source_signals
 from app.research.salience import salience
 from app.storage.documents import tokenize
 
@@ -38,8 +39,10 @@ class Passage:
     score: float = 0.
 
 
-def rank(question, sections, limit=8, overview=False):
+def rank(question, sections, limit=8, overview=False, *, hybrid=True):
     query = keywords(question)
+    intent = concepts(query) if hybrid else set()
+    anchors = {word for word in query if not concepts([word])} - {"much", "many", "rate", "current", "latest"}
     candidates = []
     freq = Counter()
     for section in sections:
@@ -67,14 +70,19 @@ def rank(question, sections, limit=8, overview=False):
     for p in candidates:
         overlap = p.terms & query
         title_matches = keywords(p.title) & query
-        if query and not overview and not overlap and not (p.prior and len(title_matches) >= min(2, len(query))):
+        meaning = concepts(p.terms) if intent else set()
+        related = {q for q in query if concepts([q]) & meaning} if meaning else set()
+        if related and anchors and not overview and not (anchors & (overlap | title_matches)):
+            continue
+        if query and not overview and not (overlap or related) and not (p.prior and len(title_matches) >= min(2, len(query))):
             continue
         if (len(query) >= 3 and not overview and
-                len(overlap | title_matches) < min(3, math.ceil(len(query) * .35))):
+                len(overlap | title_matches | related) < min(3, math.ceil(len(query) * .35))):
             continue
         # Binary term frequencies keep keyword repetition from boosting a sentence.
         bm25 = sum(idf[t] for t in sorted(overlap)) * 2.2 / (1 + 1.2 * (.25 + .75 * len(p.terms) / avg))
         p.score = bm25 + p.prior + .65 * len(title_matches) + .3 * bool(re.search(r"\d", p.text))
+        p.score += 1.2 * similarity(intent, meaning)
         ranked.append(p)
     ranked.sort(key=lambda p: -p.score)
     selected, counts = [], Counter()
@@ -82,7 +90,9 @@ def rank(question, sections, limit=8, overview=False):
         for p in ranked:
             if counts[p.ref] >= cap:
                 continue
-            if any(len(p.terms & other.terms) / len(p.terms | other.terms) >= .7 for other in selected):
+            if any(len(p.terms & other.terms) / len(p.terms | other.terms) >= .7
+                   and re.findall(r"\d+(?:[.,]\d+)*", p.text) == re.findall(r"\d+(?:[.,]\d+)*", other.text)
+                   for other in selected):
                 continue
             selected.append(p)
             counts[p.ref] += 1
@@ -102,11 +112,9 @@ def supported(answer, evidence):
         if not refs or not refs.issubset(evidence):
             return False
         body = _MARKER.sub("", line)
-        source = " ".join(evidence[r] for r in refs)
-        numbers = r"\d+(?:[.,]\d+)*%?"
-        if set(re.findall(numbers, body)) - set(re.findall(numbers, source)):
-            return False
-        if not keywords(body) & keywords(source):
+        terms = keywords(body)
+        if not any(terms & keywords(sentence)
+                   for sentence in consistent_claim(body, [evidence[r] for r in refs])):
             return False
     return True
 
@@ -137,6 +145,13 @@ def write_brief(result, client):
         lines = [f"- {p.text} [{p.ref}]" for p in picks]
         blocks.append("### " + (clean(name) or "Key passages") + "\n\n" + "\n".join(lines))
 
+    result.coverage.source_signals = {
+        c.ref: source_signals(c, passages) for c in result.citations
+    }
+    differences = list(dict.fromkeys(conflicts(passages)))[:4]
+    if differences:
+        blocks.insert(0, "### Figures to verify\n\n" + "\n".join("- " + item for item in differences))
+        gaps.append(ResearchGap(question="Which figure applies?", reason="Check the conflicting figures against the original sources."))
     findings = list(dict.fromkeys(f"{p.text} [{p.ref}]" for p in passages))
     if passages and len({p.ref for p in passages}) == 1:
         gaps.append(ResearchGap(question="Can another source confirm this?",
@@ -144,7 +159,9 @@ def write_brief(result, client):
     if result.coverage.abstracts:
         result.coverage.notices.append(
             "Paper search uses abstracts. Read the full papers to check methods and limitations.")
-    if client and passages:
+    if differences and client:
+        result.coverage.notices.append("Summary withheld because sources report different figures.")
+    if client and passages and not differences:
         evidence = {}
         inputs = []
         for p in passages[:10]:

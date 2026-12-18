@@ -212,6 +212,7 @@ class Crawler:
         max_chars: Optional[int] = None,
         prefetched: Optional[Dict[str, PageDocument]] = None,
     ):
+        self.refine = None
         self.prefetched = prefetched or {}
         self.fetcher = fetcher or Fetcher()
         self.budget = budget or CrawlBudget()
@@ -324,16 +325,24 @@ class Crawler:
             enqueue(seed, 0, priority_bonus=100 - rank, discovered=False)
 
         host_page_limit = max(1, int(self.budget.max_pages_per_host))
-        while queue:
+        reviewed = self.refine is None
+        while queue or not reviewed:
             remaining = int(self.budget.max_pages) - outcome.pages_selected
             if remaining <= 0:
                 outcome.budget_exhausted = bool(queue)
                 break
 
+            # Reserve at most one page. A follow-up shares all normal crawl guards,
+            # duplicate tracking and host limits with the first pass.
+            if not reviewed and (not queue or remaining == 1):
+                reviewed = True
+                for url in await asyncio.to_thread(self.refine):
+                    self.approved_hosts.add(host_of(url))
+                    enqueue(url, 0, priority_bonus=150, discovered=False)
             batch: List[Tuple[str, int, bool]] = []
             batch_hosts: Dict[str, int] = {}
             deferred: List[Tuple[float, int, int, str, str]] = []
-            while queue and len(batch) < min(concurrency, remaining):
+            while queue and len(batch) < min(concurrency, remaining - int(not reviewed)):
                 item = heapq.heappop(queue)
                 _priority, depth, _order, url, _anchor = item
                 host = host_of(url)
@@ -356,6 +365,8 @@ class Crawler:
             for item in deferred:
                 heapq.heappush(queue, item)
             if not batch:
+                if not reviewed:
+                    continue
                 break
 
             outcome.pages_selected += len(batch)
