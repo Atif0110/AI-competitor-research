@@ -1,6 +1,7 @@
 """Exercise a production build with local fixtures and no live research calls."""
 
 import os
+import re
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -271,6 +272,38 @@ def exercise_company(page, url):
     assert not errors, errors
 
 
+def exercise_free_tools(page, url):
+    page.goto(url + "hubspot-vs-zoho-free-crm.html")
+    expect(page.locator("#summary")).to_have_text("Only Zoho CRM fits these limits.")
+    for users, contacts, other, expected in [
+        (2, 1000, 1000, "Both"),
+        (2, 1001, 0, "Only"),
+        (2, 0, 1001, "Only"),
+        (3, 900, 200, "Only"),
+        (3, 4000, 1000, "Only"),
+        (3, 4000, 1001, "Neither"),
+        (4, 0, 0, "Neither"),
+        (0, 0, 0, "Use whole numbers"),
+        (1, -1, 0, "Use whole numbers"),
+        (2, "", 0, "Use whole numbers"),
+        (1, 0, 0, "Both"),
+    ]:
+        for field, value in zip(["users", "contacts", "other"], [users, contacts, other]):
+            page.locator("#" + field).fill(str(value))
+        assert page.locator("#summary").inner_text().startswith(expected)
+    expect(page.locator("#brief .button")).to_have_attribute("href", re.compile("^mailto:"))
+    for tool in ["hubspot-vs-zoho-free-crm.html", "competitor-analysis-template.html"]:
+        page.goto(url + tool)
+        for width in [320, 375, 430, 768, 821, 1024, 1366]:
+            page.set_viewport_size({"width": width, "height": 800})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (tool, width)
+    for link in page.locator("a[download]").all():
+        with page.expect_download() as download:
+            link.click()
+        assert download.value.suggested_filename.endswith(".csv")
+        assert download.value.path().read_text().startswith("Decision,Team size,Product,Plan")
+    page.close()
+
 
 if __name__ == "__main__":
     if not (DIST / "index.html").exists():
@@ -282,6 +315,7 @@ if __name__ == "__main__":
         try:
             exercise(browser.new_page(), f"http://127.0.0.1:{server.server_port}/")
             exercise_company(browser.new_page(reduced_motion="reduce"), f"http://127.0.0.1:{server.server_port}/")
+            exercise_free_tools(browser.new_page(), f"http://127.0.0.1:{server.server_port}/")
             print("Folio frontend checks passed.")
         finally:
             browser.close()

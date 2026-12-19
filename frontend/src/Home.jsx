@@ -133,6 +133,7 @@ export default function Home({ Icon, children }) {
       <footer>
         <Wordmark/>
         <a href="https://github.com/Atif0110/AI-competitor-research" target="_blank" rel="noreferrer">GitHub <Icon name="external" size={15}/></a>
+        <a href="/hubspot-vs-zoho-free-crm.html">HubSpot vs Zoho CRM</a>
         <a href="#services">Custom research <Icon name="arrow" size={17}/></a>
       </footer>
     </div>
