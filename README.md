@@ -2,6 +2,8 @@
 
 [Try Folio](https://ai-competitor-research-web.onrender.com/) · [Trello vs Asana](https://ai-competitor-research-web.onrender.com/#pricing) · [Request a competitor brief](https://ai-competitor-research-web.onrender.com/#services)
 
+[Download the free competitor analysis template](https://ai-competitor-research-web.onrender.com/competitor-analysis-template.html?utm_source=github) for Excel or Google Sheets. Try the five-person Trello vs Asana example and see which free plan fits.
+
 **Planning a pricing change or a product launch?** [Mohd Atif](https://atif0110.github.io/Portfolio/#contact) offers custom competitor research. Send your site, two competing products and the decision you’re weighing to discuss scope and pricing. Keep project details out of the public workspace.
 
 Folio reads public sources, ranks passages against a question and links findings to the original pages. Research and follow-up chat default to zero model calls, even when model keys exist on the server. Guests share a public history. Use **Sign in → Create workspace** for private briefs and chats. Keep sensitive information out of searches.

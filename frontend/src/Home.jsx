@@ -64,6 +64,7 @@ function PricingBrief({ Icon }) {
         <input id="headcount" type="range" min="1" max="15" value={people} onChange={event => setPeople(Number(event.target.value))}/>
         <p className="verdict" role="status">{verdict}</p>
         <a className="try-brief" href={'#compare/plans/' + people}>Research this comparison <Icon name="arrow"/></a>
+        <div><a href="/competitor-analysis-template.html">Get the free competitor analysis template <Icon name="doc" size={16}/></a></div>
       </div>
       <div className="plan-grid">
         {[
